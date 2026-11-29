@@ -188,12 +188,18 @@ small trained MIT-licensed Stories260K model. The rates describe this prompt,
 model, compiler configuration, and machine.
 [Upstream checkpoint and license](https://huggingface.co/karpathy/tinyllamas/tree/0bd21da7698eaf29a0d7de3992de8a46ef624add)
 
+For the same check on AArch64 Linux, use the scalar build above. The
+script prints the SHA-256 of the generated text. This fixture produced
+`e2d92dcc370d1617d40ae8fc5739b3a37bb313a299e42168903237735e3e27c7`
+with either thread count in QEMU Linux guests on x86-64 (scalar and
+AVX2/FMA) and AArch64 (scalar).
+
 ## Requirements
 
-Building requires Linux or WSL2, an x86-64 C++17 compiler, GNU Make, and
-pthreads. AVX2 and FMA provide the measured fast path; builds without them use
-the blocked scalar fallback and report that choice. Real-model verification
-also requires model and tokenizer files supplied outside the repository.
+Build with a C++17 compiler, GNU Make, and pthreads on x86-64 Linux or WSL2.
+On AArch64 Linux, set `ARCH=''` to select the scalar build. AVX2 and FMA
+provide the x86-64 vector kernels. Real-model verification requires model
+and tokenizer files supplied outside the repository.
 
 ## Limitations
 
