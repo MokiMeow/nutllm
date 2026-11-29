@@ -70,13 +70,21 @@ bool run_loader_selftests() {
             generate_tokens(model, prompt, sampled);
         const std::vector<int> sampled_second =
             generate_tokens(model, prompt, sampled);
+        SamplingConfig top_one = sampled;
+        top_one.top_k = 1;
+        top_one.temperature = 100.0f;
+        SamplingConfig unbounded = sampled;
+        unbounded.top_k = model.config.vocab_size + 1;
 
         const bool generation_ok =
             model.config.layers == 2 && model.config.eos_token == 3 &&
             model.storage_bytes() == expected_storage_bytes(model) &&
             first == second && first == std::vector<int>({1, 2}) &&
             tokenizer.decode(complete) == "Hi!" &&
-            sampled_first == sampled_second;
+            sampled_first == sampled_second &&
+            generate_tokens(model, prompt, unbounded) == sampled_first &&
+            generate_tokens(model, prompt, top_one) == first &&
+            generate_tokens_cached(model, prompt, top_one) == first;
         const bool malformed_ok = expect_rejected_truncation();
         ModelWeights llama2 =
             load_llama2c_model("tests/fixtures/tiny-llama2.bin");

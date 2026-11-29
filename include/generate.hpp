@@ -14,6 +14,7 @@ struct SamplingConfig {
     float top_p = 1.0f;
     uint32_t seed = 1;
     size_t threads = 1;
+    size_t top_k = 0; // Zero keeps the full vocabulary.
 };
 
 struct GenerationStats {

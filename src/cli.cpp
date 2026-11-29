@@ -19,7 +19,7 @@ size_t parse_size(const char *text, const char *option) {
     errno = 0;
     char *end = nullptr;
     const unsigned long long value = std::strtoull(text, &end, 10);
-    if (errno != 0 || end == text || *end != '\0' ||
+    if (*text < '0' || *text > '9' || errno != 0 || end == text || *end != '\0' ||
         value > std::numeric_limits<size_t>::max())
         throw std::invalid_argument(std::string("invalid ") + option);
     return size_t(value);
@@ -48,7 +48,7 @@ void usage() {
         "--prompt TEXT [options]\n"
         "   or: nutllm --model FILE --tokenizer FILE "
         "--prompt TEXT [--max-tokens N] [--temperature T] "
-        "[--top-p P] [--seed N] [--threads N] "
+        "[--top-k K] [--top-p P] [--seed N] [--threads N] "
         "[--quant fp32|int8|int4] [--stats]\n");
 }
 
@@ -110,6 +110,9 @@ int run_model_cli(int argc, char **argv) {
             else if (option == "--top-p")
                 sampling.top_p =
                     parse_float(take_value(argc, argv, index), "--top-p");
+            else if (option == "--top-k")
+                sampling.top_k =
+                    parse_size(take_value(argc, argv, index), "--top-k");
             else if (option == "--threads")
                 sampling.threads =
                     parse_size(take_value(argc, argv, index), "--threads");

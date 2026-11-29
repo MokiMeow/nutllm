@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <random>
@@ -18,8 +19,17 @@
 #include "matmul.hpp"
 #include "ops.hpp"
 #include "quant_model.hpp"
+#include "selftest.hpp"
 
 namespace {
+
+void validate_sampling(const SamplingConfig &sampling) {
+    if (sampling.threads == 0)
+        throw std::invalid_argument("generation: zero threads");
+    if (!std::isfinite(sampling.temperature) ||
+        !(sampling.top_p > 0.0f && sampling.top_p <= 1.0f))
+        throw std::invalid_argument("sampling: invalid temperature or top-p");
+}
 
 size_t choose_token(const std::vector<float> &logits,
                     const SamplingConfig &sampling, std::mt19937 &rng) {
@@ -28,10 +38,6 @@ size_t choose_token(const std::vector<float> &logits,
     if (sampling.temperature <= 0.0f)
         return size_t(std::max_element(logits.begin(), logits.end()) -
                       logits.begin());
-    if (!std::isfinite(sampling.temperature) ||
-        sampling.top_p <= 0.0f || sampling.top_p > 1.0f)
-        throw std::invalid_argument("sampling: invalid temperature or top-p");
-
     const float maximum = *std::max_element(logits.begin(), logits.end());
     std::vector<std::pair<float, size_t>> probabilities;
     probabilities.reserve(logits.size());
@@ -46,12 +52,23 @@ size_t choose_token(const std::vector<float> &logits,
     }
     if (!(total > 0.0))
         throw std::runtime_error("sampling: zero probability mass");
-    std::sort(probabilities.begin(), probabilities.end(),
-              [](const auto &left, const auto &right) {
-                  if (left.first != right.first)
-                      return left.first > right.first;
-                  return left.second < right.second;
-              });
+    const auto more_likely = [&logits](const auto &left, const auto &right) {
+        if (logits[left.second] != logits[right.second])
+            return logits[left.second] > logits[right.second];
+        return left.second < right.second;
+    };
+    if (sampling.top_k > 0 && sampling.top_k < probabilities.size()) {
+        std::partial_sort(probabilities.begin(),
+                          probabilities.begin() + sampling.top_k,
+                          probabilities.end(), more_likely);
+        probabilities.resize(sampling.top_k);
+        // Nucleus sampling uses the probability mass remaining after top-k.
+        total = 0.0;
+        for (const auto &candidate : probabilities)
+            total += candidate.first;
+    } else {
+        std::sort(probabilities.begin(), probabilities.end(), more_likely);
+    }
 
     const double cutoff = sampling.top_p * total;
     double nucleus = 0.0;
@@ -66,7 +83,7 @@ size_t choose_token(const std::vector<float> &logits,
     double cumulative = 0.0;
     for (size_t index = 0; index < count; index++) {
         cumulative += probabilities[index].first;
-        if (target <= cumulative)
+        if (target < cumulative)
             return probabilities[index].second;
     }
     return probabilities[count - 1].second;
@@ -98,14 +115,37 @@ void logits_for_prefix(const ModelWeights &model,
 
 } // namespace
 
+bool run_sampling_selftests() {
+    const std::vector<float> tied{0.0f, 4.0f, 4.0f, 4.0f};
+    SamplingConfig sampling;
+    sampling.temperature = 1.0f;
+    sampling.top_k = 2;
+    std::mt19937 rng(42);
+    bool first = false;
+    bool second = false;
+    bool valid = true;
+    for (size_t draw = 0; draw < 64; draw++) {
+        const size_t token = choose_token(tied, sampling, rng);
+        first |= token == 1;
+        second |= token == 2;
+        valid &= token == 1 || token == 2;
+    }
+    sampling.top_p = 0.49f;
+    for (size_t draw = 0; draw < 64; draw++)
+        valid &= choose_token(tied, sampling, rng) == 1;
+    const bool pass = valid && first && second;
+    std::printf("  %s top-k ties and top-p over the retained mass\n",
+                pass ? "ok" : "FAIL");
+    return pass;
+}
+
 std::vector<int> generate_tokens(const ModelWeights &model,
                                  const std::vector<int> &prompt,
                                  const SamplingConfig &sampling) {
     model.config.validate();
     if (prompt.empty())
         throw std::invalid_argument("generation: prompt cannot be empty");
-    if (sampling.threads == 0)
-        throw std::invalid_argument("generation: zero threads");
+    validate_sampling(sampling);
     if (prompt.size() > model.config.max_seq)
         throw std::length_error("generation: prompt exceeds context");
 
@@ -132,8 +172,7 @@ std::vector<int> generate_tokens_cached(const ModelWeights &model,
     model.config.validate();
     if (prompt.empty() || prompt.size() > model.config.max_seq)
         throw std::invalid_argument("generation: invalid prompt length");
-    if (sampling.threads == 0)
-        throw std::invalid_argument("generation: zero threads");
+    validate_sampling(sampling);
 
     KVCache cache(model.config);
     const auto prefill_start = std::chrono::steady_clock::now();
@@ -178,8 +217,7 @@ std::vector<int> generate_tokens_cached(const QuantizedModelWeights &model,
     model.config.validate();
     if (prompt.empty() || prompt.size() > model.config.max_seq)
         throw std::invalid_argument("generation: invalid prompt length");
-    if (sampling.threads == 0)
-        throw std::invalid_argument("generation: zero threads");
+    validate_sampling(sampling);
 
     KVCache cache(model.config);
     const auto prefill_start = std::chrono::steady_clock::now();

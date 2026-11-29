@@ -8,6 +8,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Top-k sampling for floating-point and quantized generation, with the option
+  to apply top-p to the retained candidate distribution.
 - Malformed checkpoint/tokenizer regression fixtures, Unicode parser coverage,
   and a documented loader trust-boundary review grounded in upstream formats.
 - Correctness-only `--test`, automatic header dependencies, an isolated

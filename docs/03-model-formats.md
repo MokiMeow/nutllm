@@ -58,6 +58,12 @@ The model and byte-BPE files are deliberately separate:
 
 The default is deterministic greedy sampling. `--temperature`, `--top-p`, and
 `--seed` enable reproducible nucleus sampling.
+With a positive temperature, `--top-k K` keeps the K highest-scoring tokens
+before applying top-p to their remaining probability mass. Equal scores use
+token ID order. Zero or a K at least as large as the vocabulary leaves the
+candidate set unchanged. K equal to one gives the greedy result.
+This follows the sampling controls documented by
+[Hugging Face Transformers](https://huggingface.co/docs/transformers/main_classes/text_generation).
 
 ## llama2.c checkpoints
 
