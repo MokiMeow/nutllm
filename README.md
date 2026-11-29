@@ -164,6 +164,30 @@ versus 7 for the same inputs. In both runs, the KV cache uses 1,024 bytes.
 These counts come from the checked-in tiny fixtures.
 [Cache behavior and stats](docs/07-kv-cache.md#reuse-across-prompts).
 
+## Compare FP32 prefill threads
+
+The script runs the same 139-token prompt and 32-token continuation with
+one and two threads. It verifies the checkpoint hashes and requires
+byte-identical greedy output. Compare the reported `prefill_tok_s` on your
+machine. The script also shows decode throughput, since `--threads`
+affects both stages. `kv_cache_bytes` reports the storage reserved for the
+prompt and requested continuation.
+
+```bash
+fixture=$(mktemp -d)
+source=https://huggingface.co/karpathy/tinyllamas/resolve/0bd21da7698eaf29a0d7de3992de8a46ef624add/stories260K
+curl --fail --location "$source/stories260K.bin" --output "$fixture/stories260K.bin"
+curl --fail --location "$source/tok512.bin" --output "$fixture/tok512.bin"
+make BUILD=build/story-scalar ARCH='' all
+bash scripts/verify-prefill.sh build/story-scalar/nutllm "$fixture/stories260K.bin" "$fixture/tok512.bin"
+```
+
+For an AVX2/FMA-capable machine, use `make BUILD=build/story-avx ARCH='-mavx2 -mfma' all`
+and pass `build/story-avx/nutllm` to the same script. This workload uses the
+small trained MIT-licensed Stories260K model. The rates describe this prompt,
+model, compiler configuration, and machine.
+[Upstream checkpoint and license](https://huggingface.co/karpathy/tinyllamas/tree/0bd21da7698eaf29a0d7de3992de8a46ef624add)
+
 ## Requirements
 
 Building requires Linux or WSL2, an x86-64 C++17 compiler, GNU Make, and
