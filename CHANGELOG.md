@@ -22,6 +22,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Fill the FP32 KV cache directly from the projections used by prefill
+  attention, avoiding duplicate normalization, projection and key rotation.
+
 - Delay attention score narrowing until after scaling and use a wider
   RMSNorm reduction when the fast path cannot represent its normalizer.
 

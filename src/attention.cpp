@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "kvcache.hpp"
 #include "matmul.hpp"
 #include "model.hpp"
 #include "ops.hpp"
@@ -162,11 +163,15 @@ void streamed_context(const Matrix &query, const Matrix &key, const Matrix &valu
 
 void attention_forward(const Matrix &input, const LayerWeights &weights,
                        const ModelConfig &config, Matrix &output,
-                       bool reference) {
+                       bool reference, PrefillCacheTarget target) {
     config.validate();
     if (input.cols() != config.dim || output.rows() != input.rows() ||
         output.cols() != config.dim || input.rows() > config.max_seq)
         throw std::invalid_argument("attention: shape exceeds model config");
+    if (target.cache &&
+        (target.cache->length() != 0 || !target.cache->compatible(config) ||
+         target.layer >= config.layers))
+        throw std::invalid_argument("attention: invalid prefill cache target");
 
     const size_t sequence = input.rows();
     const size_t kv_heads = config.effective_kv_heads();
@@ -180,8 +185,12 @@ void attention_forward(const Matrix &input, const LayerWeights &weights,
 
     RotaryEmbedding rotary(config.head_dim);
     for (size_t position = 0; position < sequence; position++) {
+        float *position_key = key.data() + position * kv_dim;
         rotary.apply(query.data() + position * config.dim, config.heads, position);
-        rotary.apply(key.data() + position * kv_dim, kv_heads, position);
+        rotary.apply(position_key, kv_heads, position);
+        if (target.cache)
+            target.cache->store(target.layer, position, position_key,
+                                value.data() + position * kv_dim);
     }
 
     Matrix context(sequence, config.dim);

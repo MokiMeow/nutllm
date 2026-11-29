@@ -25,13 +25,6 @@ size_t checked_elements(const ModelConfig &config) {
     return config.layers * config.max_seq * config.kv_dim();
 }
 
-void normalize_rows(const Matrix &input, const std::vector<float> &weights,
-                    Matrix &output) {
-    for (size_t row = 0; row < input.rows(); row++)
-        rmsnorm(input.data() + row * input.cols(), weights.data(),
-                output.data() + row * output.cols(), input.cols(), 1e-5f);
-}
-
 void copy_embedding(const ModelWeights &model, int token, float *output) {
     if (token < 0 || size_t(token) >= model.config.vocab_size)
         throw std::out_of_range("kv cache: token id out of range");
@@ -43,24 +36,6 @@ void copy_embedding(const ModelWeights &model, int token, float *output) {
 void project_row(const float *input, const Matrix &weights, float *output,
                  size_t thread_count) {
     linear_threaded(input, weights, output, thread_count);
-}
-
-void cache_layer_prefill(const Matrix &input, const LayerWeights &weights,
-                         const ModelConfig &config, size_t layer,
-                         KVCache &cache) {
-    Matrix normalized(input.rows(), config.dim);
-    Matrix key(input.rows(), config.kv_dim());
-    Matrix value(input.rows(), config.kv_dim());
-    normalize_rows(input, weights.attention_norm, normalized);
-    matmul_simd(normalized, weights.key, key);
-    matmul_simd(normalized, weights.value, value);
-    for (size_t position = 0; position < input.rows(); position++) {
-        cache.rotate_heads(key.data() + position * config.kv_dim(),
-                           config.effective_kv_heads(), position);
-        cache.store(layer, position,
-                    key.data() + position * config.kv_dim(),
-                    value.data() + position * config.kv_dim());
-    }
 }
 
 void attention_step(const float *normalized, const LayerWeights &weights,
@@ -230,10 +205,9 @@ Matrix prefill_tokens(const ModelWeights &model,
         copy_embedding(model, tokens[row],
                        current.data() + row * model.config.dim);
     for (size_t layer = 0; layer < model.config.layers; layer++) {
-        cache_layer_prefill(current, model.layers[layer], model.config,
-                            layer, cache);
         Matrix next(tokens.size(), model.config.dim);
-        decoder_block(current, model.layers[layer], model.config, next);
+        decoder_block(current, model.layers[layer], model.config, next, false,
+                      {&cache, layer});
         current = std::move(next);
     }
     cache.set_length(tokens.size());

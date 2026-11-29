@@ -22,6 +22,11 @@ decode   (each new token):    compute K,V for 1 token,
 
 Cost per generated token drops from O(n²) to O(n).
 
+During FP32 prefill, each decoder layer stores the same projected values and
+rotated keys its attention reads. K/V projection and key rotation therefore
+run once per layer, and the cache length is published after every layer
+finishes successfully.
+
 ## Two regimes, two bottlenecks
 
 This is the key insight of the whole engine:
