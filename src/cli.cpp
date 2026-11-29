@@ -45,9 +45,9 @@ void usage() {
     std::fprintf(
         stderr,
         "usage: nutllm --model FILE --vocab FILE --merges FILE "
-        "--prompt TEXT [options]\n"
+        "--prompt TEXT [--prompt TEXT ...] [options]\n"
         "   or: nutllm --model FILE --tokenizer FILE "
-        "--prompt TEXT [--max-tokens N] [--temperature T] "
+        "--prompt TEXT [--prompt TEXT ...] [--max-tokens N] [--temperature T] "
         "[--top-k K] [--top-p P] [--seed N] [--threads N] "
         "[--quant fp32|int8|int4] [--stats]\n");
 }
@@ -65,11 +65,32 @@ void print_stats(const std::string &format, size_t threads,
         stderr,
         "stats format=%s threads=%zu model_mib=%.2f load_s=%.3f "
         "prefill_tokens=%zu prefill_tok_s=%.3f decode_tokens=%zu "
-        "decode_tok_s=%.3f\n",
+        "decode_tok_s=%.3f reused_prefix_tokens=%zu kv_cache_bytes=%zu\n",
         format.c_str(), threads,
         double(model_bytes) / (1024.0 * 1024.0), load_seconds,
         stats.prefill_tokens, prefill_rate, stats.generated_tokens,
-        decode_rate);
+        decode_rate, stats.reused_prefix_tokens, stats.kv_cache_bytes);
+}
+
+template <typename Model, typename ModelTokenizer>
+void generate_and_print(const Model &model, const ModelTokenizer &tokenizer,
+                        const std::vector<std::string> &prompts,
+                        const SamplingConfig &sampling, const std::string &format,
+                        double load_seconds, bool show_stats) {
+    std::vector<std::vector<int>> prompt_tokens;
+    prompt_tokens.reserve(prompts.size());
+    for (const auto &prompt : prompts)
+        prompt_tokens.push_back(tokenizer.encode(prompt));
+    const auto results = generate_prompts(model, prompt_tokens, sampling);
+    for (size_t i = 0; i < results.size(); i++) {
+        auto &complete = prompt_tokens[i];
+        const auto &result = results[i];
+        complete.insert(complete.end(), result.tokens.begin(), result.tokens.end());
+        std::printf("%s\n", tokenizer.decode(complete).c_str());
+        if (show_stats)
+            print_stats(format, sampling.threads, load_seconds,
+                        model.storage_bytes(), result.stats);
+    }
 }
 
 } // namespace
@@ -81,7 +102,7 @@ int run_model_cli(int argc, char **argv) {
         std::string merges_path;
         std::string tokenizer_path;
         std::string quant_format = "fp32";
-        std::string prompt;
+        std::vector<std::string> prompts;
         bool show_stats = false;
         SamplingConfig sampling;
         for (int index = 1; index < argc; index++) {
@@ -99,7 +120,7 @@ int run_model_cli(int argc, char **argv) {
             else if (option == "--stats")
                 show_stats = true;
             else if (option == "--prompt")
-                prompt = take_value(argc, argv, index);
+                prompts.emplace_back(take_value(argc, argv, index));
             else if (option == "--max-tokens")
                 sampling.max_tokens =
                     parse_size(take_value(argc, argv, index), "--max-tokens");
@@ -131,7 +152,7 @@ int run_model_cli(int argc, char **argv) {
             !vocabulary_path.empty() && !merges_path.empty();
         const bool any_byte_bpe_option =
             !vocabulary_path.empty() || !merges_path.empty();
-        if (model_path.empty() || prompt.empty() ||
+        if (model_path.empty() || prompts.empty() ||
             (llama2_format && any_byte_bpe_option) ||
             (!llama2_format && !byte_bpe_format) ||
             (!llama2_format && quant_format != "fp32") ||
@@ -139,6 +160,12 @@ int run_model_cli(int argc, char **argv) {
              quant_format != "int4")) {
             usage();
             return 2;
+        }
+        for (const auto &prompt : prompts) {
+            if (prompt.empty()) {
+                usage();
+                return 2;
+            }
         }
         if (llama2_format) {
             if (quant_format == "fp32") {
@@ -148,19 +175,8 @@ int run_model_cli(int argc, char **argv) {
                     std::chrono::steady_clock::now() - load_start).count();
                 Llama2Tokenizer tokenizer = Llama2Tokenizer::load(
                     tokenizer_path, model.config.vocab_size);
-                const std::vector<int> prompt_tokens =
-                    tokenizer.encode(prompt);
-                GenerationStats stats;
-                const std::vector<int> generated = generate_tokens_cached(
-                    model, prompt_tokens, sampling,
-                    show_stats ? &stats : nullptr);
-                std::vector<int> complete = prompt_tokens;
-                complete.insert(complete.end(), generated.begin(),
-                                generated.end());
-                std::printf("%s\n", tokenizer.decode(complete).c_str());
-                if (show_stats)
-                    print_stats(quant_format, sampling.threads, load_seconds,
-                                model.storage_bytes(), stats);
+                generate_and_print(model, tokenizer, prompts, sampling,
+                                   quant_format, load_seconds, show_stats);
             } else {
                 const QuantType type = quant_format == "int8" ?
                                            QuantType::int8 :
@@ -172,34 +188,21 @@ int run_model_cli(int argc, char **argv) {
                     std::chrono::steady_clock::now() - load_start).count();
                 Llama2Tokenizer tokenizer = Llama2Tokenizer::load(
                     tokenizer_path, model.config.vocab_size);
-                const std::vector<int> prompt_tokens =
-                    tokenizer.encode(prompt);
-                GenerationStats stats;
-                const std::vector<int> generated = generate_tokens_cached(
-                    model, prompt_tokens, sampling,
-                    show_stats ? &stats : nullptr);
-                std::vector<int> complete = prompt_tokens;
-                complete.insert(complete.end(), generated.begin(),
-                                generated.end());
-                std::printf("%s\n", tokenizer.decode(complete).c_str());
-                if (show_stats)
-                    print_stats(quant_format, sampling.threads, load_seconds,
-                                model.storage_bytes(), stats);
+                generate_and_print(model, tokenizer, prompts, sampling,
+                                   quant_format, load_seconds, show_stats);
             }
         } else {
+            const auto load_start = std::chrono::steady_clock::now();
             ModelWeights model = load_model(model_path);
+            const double load_seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - load_start).count();
             Tokenizer tokenizer =
                 Tokenizer::load(vocabulary_path, merges_path);
             if (tokenizer.vocabulary_size() != model.config.vocab_size)
                 throw std::runtime_error(
                     "tokenizer vocabulary does not match model");
-            const std::vector<int> prompt_tokens = tokenizer.encode(prompt);
-            const std::vector<int> generated =
-                generate_tokens_cached(model, prompt_tokens, sampling);
-            std::vector<int> complete = prompt_tokens;
-            complete.insert(complete.end(), generated.begin(),
-                            generated.end());
-            std::printf("%s\n", tokenizer.decode(complete).c_str());
+            generate_and_print(model, tokenizer, prompts, sampling,
+                               quant_format, load_seconds, show_stats);
         }
         return 0;
     } catch (const std::exception &error) {

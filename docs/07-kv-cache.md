@@ -93,3 +93,28 @@ exactly:
 ```
 2 × 1 layer × 4 heads × 16 head_dim × 256 positions × 4 bytes
 ```
+
+## Reuse across prompts
+
+Repeat `--prompt` in one command to load the model once and share the
+longest common **token** prefix among the prompts. Each full string is
+tokenized independently, so a text prefix split by a merge is never reused
+as the wrong token sequence. Each completion restarts from the configured
+seed. The algorithm retains one KV cache and makes the earlier branch's
+suffix invisible before writing a new branch.
+
+```sh
+./build/nutllm --model tests/fixtures/tiny.safetensors \
+  --vocab tests/fixtures/tiny.vocab --merges tests/fixtures/tiny.merges \
+  --prompt H --prompt Hi --stats
+```
+
+`prefill_tokens` counts computed prompt tokens. The first prompt accounts
+for the shared prefill, and later prompts report their avoided work as
+`reused_prefix_tokens`. Branch suffixes use the single-token decode kernel,
+so FP32 rounding may differ from separately batched matrix prefill.
+`kv_cache_bytes` reports the capacity of the shared key and value buffers.
+Every prompt in a run reports the same allocation. It is allocated once.
+The cache works with SafeTensors FP32 and llama2.c FP32, INT8, and INT4.
+
+See [Transformers prefix caching](https://huggingface.co/docs/transformers/main/kv_cache#prefill-a-cache-prefix-caching).

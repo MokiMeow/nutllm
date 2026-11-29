@@ -165,30 +165,73 @@ std::vector<int> generate_tokens(const ModelWeights &model,
     return generated;
 }
 
-std::vector<int> generate_tokens_cached(const ModelWeights &model,
-                                        const std::vector<int> &prompt,
-                                        const SamplingConfig &sampling,
-                                        GenerationStats *stats) {
-    model.config.validate();
-    if (prompt.empty() || prompt.size() > model.config.max_seq)
-        throw std::invalid_argument("generation: invalid prompt length");
-    validate_sampling(sampling);
+namespace {
 
-    KVCache cache(model.config);
-    const auto prefill_start = std::chrono::steady_clock::now();
-    Matrix hidden = prefill_tokens(model, prompt, cache, sampling.threads);
-    const double prefill_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - prefill_start).count();
-    std::vector<float> last(model.config.dim);
-    std::memcpy(last.data(),
-                hidden.data() + (hidden.rows() - 1) * model.config.dim,
-                model.config.dim * sizeof(float));
+std::vector<float> prefill_last(const ModelWeights &model,
+                                const std::vector<int> &prompt,
+                                KVCache &cache, size_t threads) {
+    const Matrix hidden = prefill_tokens(model, prompt, cache, threads);
+    const float *last = hidden.data() + (hidden.rows() - 1) * model.config.dim;
+    return {last, last + model.config.dim};
+}
+
+std::vector<float> prefill_last(const QuantizedModelWeights &model,
+                                const std::vector<int> &prompt,
+                                KVCache &cache, size_t threads) {
+    return prefill_quantized(model, prompt, cache, threads);
+}
+
+std::vector<float> decode_next(const ModelWeights &model, int token,
+                                KVCache &cache, size_t threads) {
+    return decode_token(model, token, cache, threads);
+}
+
+std::vector<float> decode_next(const QuantizedModelWeights &model, int token,
+                                KVCache &cache, size_t threads) {
+    return decode_quantized_token(model, token, cache, threads);
+}
+
+using Clock = std::chrono::steady_clock;
+double seconds_since(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+void validate_prompt(const ModelConfig &config, const std::vector<int> &prompt) {
+    if (prompt.empty() || prompt.size() > config.max_seq)
+        throw std::invalid_argument("generation: invalid prompt length");
+    for (int token : prompt)
+        if (token < 0 || size_t(token) >= config.vocab_size)
+            throw std::out_of_range("generation: token id out of range");
+}
+
+template <typename Model>
+GenerationResult generate_branch(const Model &model, const std::vector<int> &prompt,
+                                 const std::vector<float> &prefix_hidden,
+                                 size_t prefix_length, KVCache &cache,
+                                 const SamplingConfig &sampling) {
+    const auto prefill_start = Clock::now();
+    std::vector<float> last;
+    if (prefix_length == 0) {
+        last = prefill_last(model, prompt, cache, sampling.threads);
+    } else {
+        // Earlier positions stay intact. Reset the visible length so the
+        // previous branch's suffix is never attended to by this branch.
+        cache.set_length(prefix_length);
+        last = prefix_hidden;
+        for (size_t i = prefix_length; i < prompt.size(); i++)
+            last = decode_next(model, prompt[i], cache, sampling.threads);
+    }
+    GenerationResult result;
+    result.stats.prefill_tokens = prompt.size() - prefix_length;
+    result.stats.reused_prefix_tokens = prefix_length;
+    result.stats.kv_cache_bytes = cache.memory_bytes();
+    result.stats.prefill_seconds = seconds_since(prefill_start);
+
     std::vector<float> normalized(model.config.dim);
     std::vector<float> logits(model.config.vocab_size);
-    std::vector<int> generated;
     std::mt19937 rng(sampling.seed);
-    const auto decode_start = std::chrono::steady_clock::now();
-    while (generated.size() < sampling.max_tokens &&
+    const auto decode_start = Clock::now();
+    while (result.tokens.size() < sampling.max_tokens &&
            cache.length() < cache.capacity()) {
         rmsnorm(last.data(), model.final_norm.data(), normalized.data(),
                 model.config.dim, 1e-5f);
@@ -197,58 +240,91 @@ std::vector<int> generate_tokens_cached(const ModelWeights &model,
         const size_t token = choose_token(logits, sampling, rng);
         if (token == model.config.eos_token)
             break;
-        generated.push_back(int(token));
-        last = decode_token(model, int(token), cache, sampling.threads);
+        result.tokens.push_back(int(token));
+        last = decode_next(model, int(token), cache, sampling.threads);
     }
-    if (stats != nullptr) {
-        stats->prefill_tokens = prompt.size();
-        stats->generated_tokens = generated.size();
-        stats->prefill_seconds = prefill_seconds;
-        stats->decode_seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - decode_start).count();
+    result.stats.generated_tokens = result.tokens.size();
+    result.stats.decode_seconds = seconds_since(decode_start);
+    return result;
+}
+
+template <typename Model>
+std::vector<int> generate_single(const Model &model, const std::vector<int> &prompt,
+                                 const SamplingConfig &sampling, GenerationStats *stats) {
+    model.config.validate();
+    validate_prompt(model.config, prompt);
+    validate_sampling(sampling);
+    KVCache cache(model.config);
+    auto result = generate_branch(model, prompt, {}, 0, cache, sampling);
+    if (stats != nullptr)
+        *stats = result.stats;
+    return std::move(result.tokens);
+}
+
+template <typename Model>
+std::vector<GenerationResult> generate_batch(
+    const Model &model, const std::vector<std::vector<int>> &prompts,
+    const SamplingConfig &sampling) {
+    if (prompts.empty())
+        return {};
+    model.config.validate();
+    validate_sampling(sampling);
+    for (const auto &prompt : prompts)
+        validate_prompt(model.config, prompt);
+
+    const auto &first = prompts.front();
+    size_t prefix_length = prompts.size() > 1 ? first.size() : 0;
+    for (size_t i = 1; i < prompts.size() && prefix_length > 0; i++) {
+        const auto &prompt = prompts[i];
+        prefix_length = size_t(std::mismatch(
+            first.begin(), first.begin() + prefix_length,
+            prompt.begin(), prompt.end()).first - first.begin());
     }
-    return generated;
+    KVCache cache(model.config);
+    std::vector<float> prefix_hidden;
+    double shared_seconds = 0.0;
+    if (prefix_length > 0) {
+        const std::vector<int> prefix(first.begin(), first.begin() + prefix_length);
+        const auto start = Clock::now();
+        prefix_hidden = prefill_last(model, prefix, cache, sampling.threads);
+        shared_seconds = seconds_since(start);
+    }
+    std::vector<GenerationResult> results;
+    results.reserve(prompts.size());
+    for (const auto &prompt : prompts)
+        results.push_back(generate_branch(model, prompt, prefix_hidden,
+                                          prefix_length, cache, sampling));
+    // Attribute actual prefix work once so the per-request counters add up.
+    results.front().stats.prefill_tokens += prefix_length;
+    results.front().stats.prefill_seconds += shared_seconds;
+    results.front().stats.reused_prefix_tokens = 0;
+    return results;
+}
+
+} // namespace
+
+std::vector<int> generate_tokens_cached(const ModelWeights &model,
+                                        const std::vector<int> &prompt,
+                                        const SamplingConfig &sampling,
+                                        GenerationStats *stats) {
+    return generate_single(model, prompt, sampling, stats);
 }
 
 std::vector<int> generate_tokens_cached(const QuantizedModelWeights &model,
                                         const std::vector<int> &prompt,
                                         const SamplingConfig &sampling,
                                         GenerationStats *stats) {
-    model.config.validate();
-    if (prompt.empty() || prompt.size() > model.config.max_seq)
-        throw std::invalid_argument("generation: invalid prompt length");
-    validate_sampling(sampling);
+    return generate_single(model, prompt, sampling, stats);
+}
 
-    KVCache cache(model.config);
-    const auto prefill_start = std::chrono::steady_clock::now();
-    std::vector<float> last =
-        prefill_quantized(model, prompt, cache, sampling.threads);
-    const double prefill_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - prefill_start).count();
-    std::vector<float> normalized(model.config.dim);
-    std::vector<float> logits(model.config.vocab_size);
-    std::vector<int> generated;
-    std::mt19937 rng(sampling.seed);
-    const auto decode_start = std::chrono::steady_clock::now();
-    while (generated.size() < sampling.max_tokens &&
-           cache.length() < cache.capacity()) {
-        rmsnorm(last.data(), model.final_norm.data(), normalized.data(),
-                model.config.dim, 1e-5f);
-        matvec_threaded(model.output_weights(), normalized.data(),
-                        logits.data(), sampling.threads);
-        const size_t token = choose_token(logits, sampling, rng);
-        if (token == model.config.eos_token)
-            break;
-        generated.push_back(int(token));
-        last = decode_quantized_token(model, int(token), cache,
-                                      sampling.threads);
-    }
-    if (stats != nullptr) {
-        stats->prefill_tokens = prompt.size();
-        stats->generated_tokens = generated.size();
-        stats->prefill_seconds = prefill_seconds;
-        stats->decode_seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - decode_start).count();
-    }
-    return generated;
+std::vector<GenerationResult> generate_prompts(
+    const ModelWeights &model, const std::vector<std::vector<int>> &prompts,
+    const SamplingConfig &sampling) {
+    return generate_batch(model, prompts, sampling);
+}
+
+std::vector<GenerationResult> generate_prompts(
+    const QuantizedModelWeights &model, const std::vector<std::vector<int>> &prompts,
+    const SamplingConfig &sampling) {
+    return generate_batch(model, prompts, sampling);
 }

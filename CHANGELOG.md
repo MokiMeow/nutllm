@@ -8,6 +8,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Repeated `--prompt` and a batch generation API share prefetched token prefixes
+  for FP32, INT8, and INT4. Stats report how many prefix tokens each prompt reuses.
+
 - Top-k sampling for floating-point and quantized generation, with the option
   to apply top-p to the retained candidate distribution.
 - Malformed checkpoint/tokenizer regression fixtures, Unicode parser coverage,
