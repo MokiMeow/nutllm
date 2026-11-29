@@ -8,6 +8,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Size generation's KV cache from the longest prompt and requested completion,
+  capped by the checkpoint context limit.
+
 - Parallel query heads during FP32 prefill for prompts of at least 64 tokens.
 
 - Repeated `--prompt` and a batch generation API share prefetched token prefixes

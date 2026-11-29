@@ -15,14 +15,16 @@
 
 namespace {
 
-size_t checked_elements(const ModelConfig &config) {
+size_t checked_elements(const ModelConfig &config, size_t capacity) {
     config.validate();
+    if (capacity == 0 || capacity > config.max_seq)
+        throw std::invalid_argument("kv cache: invalid capacity");
     if (config.layers >
-        std::numeric_limits<size_t>::max() / config.max_seq ||
-        config.layers * config.max_seq >
+        std::numeric_limits<size_t>::max() / capacity ||
+        config.layers * capacity >
             std::numeric_limits<size_t>::max() / config.kv_dim())
         throw std::length_error("kv cache: dimensions overflow");
-    return config.layers * config.max_seq * config.kv_dim();
+    return config.layers * capacity * config.kv_dim();
 }
 
 void copy_embedding(const ModelWeights &model, int token, float *output) {
@@ -124,10 +126,12 @@ void decoder_layer_step(std::vector<float> &hidden,
 } // namespace
 
 KVCache::KVCache(const ModelConfig &config)
-    : config_(config), keys_(checked_elements(config)),
-      values_(checked_elements(config)), rotary_(config.head_dim) {
-    config_.validate();
-}
+    : KVCache(config, config.max_seq) {}
+
+KVCache::KVCache(const ModelConfig &config, size_t capacity)
+    : config_(config), capacity_(capacity),
+      keys_(checked_elements(config, capacity)), values_(keys_.size()),
+      rotary_(config.head_dim) {}
 
 size_t KVCache::memory_bytes() const {
     if (keys_.size() >
@@ -149,11 +153,9 @@ bool KVCache::compatible(const ModelConfig &config) const {
 size_t KVCache::offset(size_t layer, size_t head, size_t position) const {
     if (layer >= config_.layers ||
         head >= config_.effective_kv_heads() ||
-        position >= config_.max_seq)
+        position >= capacity_)
         throw std::out_of_range("kv cache: index out of range");
-    return ((layer * config_.effective_kv_heads() + head) *
-                config_.max_seq +
-            position) *
+    return ((layer * config_.effective_kv_heads() + head) * capacity_ + position) *
            config_.head_dim;
 }
 
@@ -182,7 +184,7 @@ void KVCache::store(size_t layer, size_t position, const float *key_data,
 }
 
 void KVCache::set_length(size_t length) {
-    if (length > config_.max_seq)
+    if (length > capacity_)
         throw std::length_error("kv cache: context exceeds capacity");
     length_ = length;
 }
@@ -195,7 +197,7 @@ Matrix prefill_tokens(const ModelWeights &model,
         throw std::invalid_argument("kv cache: model configuration mismatch");
     if (model.layers.size() != model.config.layers)
         throw std::invalid_argument("kv cache: layer count mismatch");
-    if (tokens.empty() || tokens.size() > model.config.max_seq)
+    if (tokens.empty() || tokens.size() > cache.capacity())
         throw std::invalid_argument("kv cache: invalid prefill length");
     if (thread_count == 0)
         throw std::invalid_argument("kv cache: zero threads");
@@ -223,7 +225,7 @@ std::vector<float> decode_token(const ModelWeights &model, int token,
         throw std::invalid_argument("kv cache: layer count mismatch");
     if (thread_count == 0)
         throw std::invalid_argument("kv cache: zero threads");
-    if (cache.length() >= model.config.max_seq)
+    if (cache.length() >= cache.capacity())
         throw std::length_error("kv cache: context is full");
     const size_t position = cache.length();
     std::vector<float> hidden(model.config.dim);

@@ -49,14 +49,17 @@ decode barely at all. Optimise each phase for its own bottleneck.
 ## Memory cost
 
 ```
-bytes = 2 (K and V) × layers × kv_heads × head_dim × max_seq × sizeof(elem)
+bytes = 2 (K and V) × layers × kv_heads × head_dim × allocated_positions × sizeof(elem)
 ```
 
 The implementation stores `[layer][kv_head][position][head_dim]`, so one KV
-head's history is contiguous during attention. It allocates the full capacity
-once and never moves it during generation. For ordinary multi-head attention
-`kv_heads == heads`; grouped-query attention lets several query heads share one
-KV head and reduces cache memory in direct proportion.
+head's history is contiguous during attention. Generation reserves key and
+value buffers for the longest prompt plus its requested completion, capped
+by the model's maximum context. The allocation stays in place during
+generation. For ordinary multi-head attention `kv_heads == heads`.
+Grouped-query attention lets several query heads share one KV head and
+reduces cache memory in direct proportion.
+[Transformers cache allocation strategies](https://huggingface.co/docs/transformers/main/kv_cache)
 
 This grows linearly with context length and is often larger than the model
 itself at long context. Mitigations (stretch goals): quantise the cache to INT8,
@@ -66,8 +69,9 @@ is implemented and used by the validated TinyLlama checkpoint (32 query heads,
 
 ## Implementation notes
 
-- **Preallocate** the cache for `max_seq` at load time; growing it mid-generation
-  means reallocation and copying in the hot path.
+- **Preallocate** after tokenizing. The generation budget bounds the number
+  of positions written. Direct `KVCache(config)` users can still request the
+  model's full context, and a second constructor accepts a smaller bound.
 - **Layout matters**: store K as `[layer][kv_head][seq][head_dim]` so attention
   reads contiguously along the sequence axis.
 - **Correctness test**: generating with the cache must produce *identical*
@@ -118,7 +122,7 @@ suffix invisible before writing a new branch.
 for the shared prefill, and later prompts report their avoided work as
 `reused_prefix_tokens`. Branch suffixes use the single-token decode kernel,
 so FP32 rounding may differ from separately batched matrix prefill.
-`kv_cache_bytes` reports the capacity of the shared key and value buffers.
+`kv_cache_bytes` reports the allocated size of the shared key and value buffers.
 Every prompt in a run reports the same allocation. It is allocated once.
 The cache works with SafeTensors FP32 and llama2.c FP32, INT8, and INT4.
 

@@ -9,9 +9,10 @@
 class KVCache {
 public:
     explicit KVCache(const ModelConfig &config);
+    KVCache(const ModelConfig &config, size_t capacity);
 
     size_t length() const { return length_; }
-    size_t capacity() const { return config_.max_seq; }
+    size_t capacity() const { return capacity_; }
     size_t memory_bytes() const;
     bool compatible(const ModelConfig &config) const;
     void reset() { length_ = 0; }
@@ -29,6 +30,7 @@ private:
     size_t offset(size_t layer, size_t head, size_t position) const;
 
     ModelConfig config_;
+    size_t capacity_;
     std::vector<float> keys_;
     std::vector<float> values_;
     RotaryEmbedding rotary_;

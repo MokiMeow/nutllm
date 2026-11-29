@@ -133,6 +133,25 @@ bool run_kvcache_selftests() {
         const bool layout_ok =
             cache.length() == extended.size() &&
             cache.memory_bytes() == expected_bytes;
+        KVCache bounded(config, extended.size());
+        (void)prefill_tokens(random_model, prefix, bounded);
+        const auto bounded_next = decode_token(random_model, 3, bounded, 3);
+        bool bounds_ok = bounded.capacity() == extended.size() &&
+                         bounded.length() == extended.size() &&
+                         bounded.memory_bytes() == expected_bytes / 4 &&
+                         bounded_next == cached_next;
+        try {
+            (void)decode_token(random_model, 4, bounded);
+            bounds_ok = false;
+        } catch (const std::length_error &) {
+            bounds_ok = bounds_ok && bounded.length() == extended.size();
+        }
+        try {
+            (void)prefill_tokens(random_model, {0, 1, 2, 3, 4}, bounded);
+            bounds_ok = false;
+        } catch (const std::invalid_argument &) {
+            bounds_ok = bounds_ok && bounded.length() == extended.size();
+        }
         random_model.layers.back().attention_norm.clear();
         bool failed_prefill_hidden = false;
         try {
@@ -172,7 +191,9 @@ bool run_kvcache_selftests() {
         std::printf("  %s cached prefill K/V slots\n", slots_ok ? "ok" : "FAIL");
         std::printf("  %s failed prefill keeps cache empty\n",
                     failed_prefill_hidden ? "ok" : "FAIL");
-        return numerical_ok && token_ids_ok && layout_ok && slots_ok && failed_prefill_hidden;
+        std::printf("  %s bounded cache capacity and decode\n", bounds_ok ? "ok" : "FAIL");
+        return numerical_ok && token_ids_ok && layout_ok && slots_ok &&
+               failed_prefill_hidden && bounds_ok;
     } catch (const std::exception &error) {
         std::printf("  FAIL kv cache selftest: %s\n", error.what());
         return false;

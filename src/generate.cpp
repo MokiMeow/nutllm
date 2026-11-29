@@ -204,6 +204,11 @@ void validate_prompt(const ModelConfig &config, const std::vector<int> &prompt) 
             throw std::out_of_range("generation: token id out of range");
 }
 
+size_t planned_cache_capacity(const ModelConfig &config, size_t prompt_length,
+                              size_t max_tokens) {
+    return prompt_length + std::min(max_tokens, config.max_seq - prompt_length);
+}
+
 template <typename Model>
 GenerationResult generate_branch(const Model &model, const std::vector<int> &prompt,
                                  const std::vector<float> &prefix_hidden,
@@ -254,7 +259,8 @@ std::vector<int> generate_single(const Model &model, const std::vector<int> &pro
     model.config.validate();
     validate_prompt(model.config, prompt);
     validate_sampling(sampling);
-    KVCache cache(model.config);
+    KVCache cache(model.config,
+                  planned_cache_capacity(model.config, prompt.size(), sampling.max_tokens));
     auto result = generate_branch(model, prompt, {}, 0, cache, sampling);
     if (stats != nullptr)
         *stats = result.stats;
@@ -269,8 +275,11 @@ std::vector<GenerationResult> generate_batch(
         return {};
     model.config.validate();
     validate_sampling(sampling);
-    for (const auto &prompt : prompts)
+    size_t longest_prompt = 0;
+    for (const auto &prompt : prompts) {
         validate_prompt(model.config, prompt);
+        longest_prompt = std::max(longest_prompt, prompt.size());
+    }
 
     const auto &first = prompts.front();
     size_t prefix_length = prompts.size() > 1 ? first.size() : 0;
@@ -280,7 +289,8 @@ std::vector<GenerationResult> generate_batch(
             first.begin(), first.begin() + prefix_length,
             prompt.begin(), prompt.end()).first - first.begin());
     }
-    KVCache cache(model.config);
+    KVCache cache(model.config,
+                  planned_cache_capacity(model.config, longest_prompt, sampling.max_tokens));
     std::vector<float> prefix_hidden;
     double shared_seconds = 0.0;
     if (prefix_length > 0) {

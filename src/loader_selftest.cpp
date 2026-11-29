@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -50,7 +51,8 @@ bool check_shared_prefix(const Model &model, const std::vector<int> &prefix,
     left.push_back(2);
     auto right = prefix;
     right.push_back(3);
-    const size_t cache_bytes = 2 * model.config.layers * model.config.max_seq *
+    const size_t capacity = std::min(model.config.max_seq, left.size() + sampling.max_tokens);
+    const size_t cache_bytes = 2 * model.config.layers * capacity *
                                model.config.kv_dim() * sizeof(float);
     const std::vector<std::vector<int>> prompts{left, prefix, right, left};
     const auto results = generate_prompts(model, prompts, sampling);
@@ -79,6 +81,12 @@ bool check_batch_boundaries(const ModelWeights &model, const SamplingConfig &sam
         full_results[1].stats.prefill_tokens != 0 ||
         full_results[1].stats.reused_prefix_tokens != full.size() ||
         !generate_prompts(model, {}, sampling).empty())
+        return false;
+    SamplingConfig prefill_only = sampling;
+    prefill_only.max_tokens = 0;
+    GenerationStats stats;
+    if (!generate_tokens_cached(model, {0}, prefill_only, &stats).empty() ||
+        stats.kv_cache_bytes != 2 * model.config.layers * model.config.kv_dim() * sizeof(float))
         return false;
     try {
         (void)generate_prompts(model, {{0}, {0, -1}}, sampling);

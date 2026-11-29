@@ -174,7 +174,7 @@ void attention_forward(const Matrix &input, const LayerWeights &weights,
         throw std::invalid_argument("attention: zero threads");
     if (target.cache &&
         (target.cache->length() != 0 || !target.cache->compatible(config) ||
-         target.layer >= config.layers))
+         target.layer >= config.layers || input.rows() > target.cache->capacity()))
         throw std::invalid_argument("attention: invalid prefill cache target");
 
     const size_t sequence = input.rows();
