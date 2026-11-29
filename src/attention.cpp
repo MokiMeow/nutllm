@@ -79,7 +79,7 @@ void dense_context(const Matrix &query, const Matrix &key, const Matrix &value,
                     dot += double(query.data()[query_offset]) *
                            double(key.data()[key_offset]);
                 }
-                scores.at(row, column) = float(dot) * inverse_scale;
+                scores.at(row, column) = scaled_attention_score(dot, inverse_scale);
             }
         }
         softmax_inplace(scores);
@@ -130,7 +130,7 @@ void streamed_context(const Matrix &query, const Matrix &key, const Matrix &valu
                     double dot = 0.0;
                     for (size_t dimension = 0; dimension < head_dim; dimension++)
                         dot += double(q[dimension]) * double(k[dimension]);
-                    scores[i] = float(dot) * inverse_scale;
+                    scores[i] = scaled_attention_score(dot, inverse_scale);
                     next_maximum = std::max(next_maximum, scores[i]);
                 }
 

@@ -65,7 +65,7 @@ void attention_step(const float *normalized,
                  dimension++)
                 dot += double(query[query_offset + dimension]) *
                        double(cached_key[dimension]);
-            scores[cached_position] = float(dot) * scale;
+            scores[cached_position] = scaled_attention_score(dot, scale);
             maximum = std::max(maximum, scores[cached_position]);
         }
         double total = 0.0;

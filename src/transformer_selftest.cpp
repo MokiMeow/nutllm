@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -172,6 +173,33 @@ bool streamed_attention_matches_dense() {
     return report(difference < 2e-5, "streamed GQA tile edges", difference);
 }
 
+bool attention_scales_in_double_before_narrowing() {
+    const ModelConfig config{1, 1, 64, 64, 64, 8, 1, 7};
+    LayerWeights weights(config);
+    identity(weights.query);
+    identity(weights.key);
+    identity(weights.value);
+    identity(weights.output);
+    Matrix input(1, config.dim);
+    Matrix output(1, config.dim);
+    input.zero();
+    input.at(0, 0) = 3e19f;
+    double difference = 0.0;
+    for (bool reference : {false, true}) {
+        attention_forward(input, weights, config, output, reference);
+        difference = std::max(difference, max_difference(input, output));
+    }
+    input.at(0, 0) = 3e20f;
+    for (bool reference : {false, true}) {
+        try {
+            attention_forward(input, weights, config, output, reference);
+            return report(false, "scaled score range diagnostic");
+        } catch (const std::overflow_error &) {
+        }
+    }
+    return report(difference == 0.0, "finite scaled attention score", difference);
+}
+
 std::string hex_encode(const std::string &token) {
     static const char digits[] = "0123456789abcdef";
     std::string output;
@@ -242,6 +270,7 @@ bool run_transformer_selftests() {
     passed = causal_mask_blocks_future() && passed;
     passed = decoder_matches_reference() && passed;
     passed = streamed_attention_matches_dense() && passed;
+    passed = attention_scales_in_double_before_narrowing() && passed;
     passed = tokenizer_round_trips() && passed;
     return passed;
 }

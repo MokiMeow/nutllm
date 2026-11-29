@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -24,9 +25,10 @@ void fill_random(float *values, size_t size, unsigned seed) {
 double max_difference(const float *left, const float *right, size_t size) {
     double difference = 0.0;
     for (size_t index = 0; index < size; index++) {
-        difference = std::max(
-            difference,
-            std::fabs(double(left[index]) - double(right[index])));
+        const double delta = std::fabs(double(left[index]) - double(right[index]));
+        if (!std::isfinite(delta))
+            return std::numeric_limits<double>::infinity();
+        difference = std::max(difference, delta);
     }
     return difference;
 }
@@ -179,9 +181,26 @@ bool test_rotary_reuse() {
     return check(difference < 2e-5, "rope reuse across heads", difference);
 }
 
+bool test_rmsnorm_extreme_magnitudes() {
+    constexpr size_t size = 8;
+    float input[size]{}, weights[size], expected[size], actual[size];
+    std::fill(weights, weights + size, 1.0f);
+    double difference = 0.0;
+    for (float magnitude : {3e19f, 1e-30f}) {
+        input[0] = magnitude;
+        rmsnorm_reference(input, weights, expected, size, 0.0f);
+        rmsnorm(input, weights, actual, size, 0.0f);
+        if (!std::isfinite(actual[0]) || actual[0] == 0.0f)
+            return check(false, "rmsnorm wide reductions");
+        difference = std::max(difference, max_difference(expected, actual, size));
+    }
+    return check(difference < 1e-6, "rmsnorm wide reductions", difference);
+}
+
 } // namespace
 
 bool run_ops_selftests() {
     std::printf("\ntensor ops (optimised vs reference, tolerance 2e-5)\n");
-    return test_vector_width_edges() && test_hand_fixtures() && test_rotary_reuse();
+    return test_vector_width_edges() && test_hand_fixtures() &&
+           test_rotary_reuse() && test_rmsnorm_extreme_magnitudes();
 }

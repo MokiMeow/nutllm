@@ -128,7 +128,13 @@ void rmsnorm(const float *input, const float *weight, float *output,
 #endif
     for (; index < size; index++)
         squares += input[index] * input[index];
-    const float scale = 1.0f / std::sqrt(squares / float(size) + epsilon);
+    const float regularized_mean = squares / float(size) + epsilon;
+    if (!std::isfinite(regularized_mean) ||
+        regularized_mean < std::numeric_limits<float>::min()) {
+        rmsnorm_reference(input, weight, output, size, epsilon);
+        return;
+    }
+    const float scale = 1.0f / std::sqrt(regularized_mean);
     for (size_t output_index = 0; output_index < size; output_index++)
         output[output_index] = input[output_index] * scale * weight[output_index];
 }

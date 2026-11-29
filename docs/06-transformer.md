@@ -136,3 +136,10 @@ The correctness gate compares vector-width edges at 7, 8, 9, 33, and 64
 elements with tolerance `2e-5`. Softmax always subtracts the row maximum, RoPE
 requires an even dimension and rotates Q and K together, and dependency-free
 scalar fallbacks keep the build portable when AVX2 is unavailable.
+
+Attention scales each double-precision dot product before storing its FP32
+score. If the scaled value falls outside FP32 range, inference raises a range
+error. RMSNorm uses its double-precision reference when the fast path's
+regularized mean overflows or falls below the FP32 normal range.
+[Floating-point conversion rules](https://eel.is/c++draft/conv.double) ·
+[RMSNorm paper](https://arxiv.org/abs/1910.07467).

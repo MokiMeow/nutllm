@@ -22,6 +22,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Delay attention score narrowing until after scaling and use a wider
+  RMSNorm reduction when the fast path cannot represent its normalizer.
+
 - Reject oversized/deep or invalid safetensors JSON and overlapping, gapped or
   trailing tensor payloads; support valid Unicode escapes and UTF-8 names.
 - Validate all model tensor shapes before allocation, and bound tokenizer
