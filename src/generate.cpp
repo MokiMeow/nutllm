@@ -38,37 +38,55 @@ size_t choose_token(const std::vector<float> &logits,
     if (sampling.temperature <= 0.0f)
         return size_t(std::max_element(logits.begin(), logits.end()) -
                       logits.begin());
-    const float maximum = *std::max_element(logits.begin(), logits.end());
-    std::vector<std::pair<float, size_t>> probabilities;
-    probabilities.reserve(logits.size());
-    double total = 0.0;
-    for (size_t token = 0; token < logits.size(); token++) {
-        const float probability =
-            std::exp((logits[token] - maximum) / sampling.temperature);
-        if (!std::isfinite(probability))
-            throw std::runtime_error("sampling: non-finite probability");
-        probabilities.emplace_back(probability, token);
-        total += probability;
-    }
-    if (!(total > 0.0))
-        throw std::runtime_error("sampling: zero probability mass");
+    using Candidate = std::pair<float, size_t>;
+    std::vector<Candidate> probabilities;
     const auto more_likely = [&logits](const auto &left, const auto &right) {
         if (logits[left.second] != logits[right.second])
             return logits[left.second] > logits[right.second];
         return left.second < right.second;
     };
-    if (sampling.top_k > 0 && sampling.top_k < probabilities.size()) {
-        std::partial_sort(probabilities.begin(),
-                          probabilities.begin() + sampling.top_k,
-                          probabilities.end(), more_likely);
-        probabilities.resize(sampling.top_k);
-        // Nucleus sampling uses the probability mass remaining after top-k.
-        total = 0.0;
-        for (const auto &candidate : probabilities)
+    const auto probability_for = [&](size_t token, float maximum) {
+        const float probability = std::exp((logits[token] - maximum) / sampling.temperature);
+        if (!std::isfinite(probability))
+            throw std::runtime_error("sampling: non-finite probability");
+        return probability;
+    };
+    const bool bounded = sampling.top_k > 0 && sampling.top_k < logits.size();
+    double total = 0.0;
+    if (bounded) {
+        probabilities.reserve(sampling.top_k);
+        for (size_t token = 0; token < logits.size(); token++) {
+            if (std::isnan(logits[token]))
+                throw std::runtime_error("sampling: non-finite probability");
+            const Candidate candidate{0.0f, token};
+            if (probabilities.size() < sampling.top_k) {
+                probabilities.push_back(candidate);
+                std::push_heap(probabilities.begin(), probabilities.end(), more_likely);
+            } else if (more_likely(candidate, probabilities.front())) {
+                std::pop_heap(probabilities.begin(), probabilities.end(), more_likely);
+                probabilities.back() = candidate;
+                std::push_heap(probabilities.begin(), probabilities.end(), more_likely);
+            }
+        }
+        std::sort_heap(probabilities.begin(), probabilities.end(), more_likely);
+        const float maximum = logits[probabilities.front().second];
+        // Nucleus sampling uses the retained mass in descending score order.
+        for (auto &candidate : probabilities) {
+            candidate.first = probability_for(candidate.second, maximum);
             total += candidate.first;
+        }
     } else {
+        const float maximum = *std::max_element(logits.begin(), logits.end());
+        probabilities.reserve(logits.size());
+        for (size_t token = 0; token < logits.size(); token++) {
+            const float probability = probability_for(token, maximum);
+            probabilities.emplace_back(probability, token);
+            total += probability;
+        }
         std::sort(probabilities.begin(), probabilities.end(), more_likely);
     }
+    if (!(total > 0.0))
+        throw std::runtime_error("sampling: zero probability mass");
 
     const double cutoff = sampling.top_p * total;
     double nucleus = 0.0;
@@ -136,7 +154,43 @@ bool run_sampling_selftests() {
     const bool pass = valid && first && second;
     std::printf("  %s top-k ties and top-p over the retained mass\n",
                 pass ? "ok" : "FAIL");
-    return pass;
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> logits{-3.0f, 7.0f, 1.0f, 0.0f, 7.0f,
+                                    1.0f, -4.0f, -0.0f, -inf};
+    const std::vector<size_t> ranked{1, 4, 2, 5, 3, 7, 0, 6, 8};
+    bool equivalent = true;
+    for (size_t k = 1; k < logits.size(); k++) {
+        std::vector<float> retained;
+        for (size_t index = 0; index < k; index++)
+            retained.push_back(logits[ranked[index]]);
+        for (float top_p : {0.49f, 0.8f, 1.0f}) {
+            sampling.temperature = 4.0f;
+            sampling.top_p = top_p;
+            sampling.top_k = k;
+            SamplingConfig reference = sampling;
+            reference.top_k = 0;
+            std::mt19937 actual_rng(42), reference_rng(42);
+            for (size_t draw = 0; draw < 128; draw++) {
+                const size_t actual = choose_token(logits, sampling, actual_rng);
+                const size_t expected = choose_token(retained, reference, reference_rng);
+                equivalent &= actual == ranked[expected];
+            }
+        }
+    }
+    sampling.top_k = 1;
+    for (const auto &invalid : {std::vector<float>{1.0f, std::numeric_limits<float>::quiet_NaN()},
+                                std::vector<float>{0.0f, inf}, std::vector<float>{-inf, -inf}}) {
+        try {
+            (void)choose_token(invalid, sampling, rng);
+            equivalent = false;
+        } catch (const std::runtime_error &error) {
+            equivalent &= std::strcmp(error.what(), "sampling: non-finite probability") == 0;
+        }
+    }
+    std::printf("  %s bounded top-k matches sorted reference draws and rejects invalid logits\n",
+                equivalent ? "ok" : "FAIL");
+    return pass && equivalent;
 }
 
 std::vector<int> generate_tokens(const ModelWeights &model,
