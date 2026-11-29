@@ -50,19 +50,6 @@ void project(const Matrix &input, const Matrix &weights, Matrix &output,
         matmul_simd(input, weights, output);
 }
 
-void rotate_vector(float *values, size_t dimensions, size_t position) {
-    for (size_t pair = 0; pair < dimensions; pair += 2) {
-        const double frequency =
-            std::pow(10000.0, -double(pair) / double(dimensions));
-        const float cosine = float(std::cos(double(position) * frequency));
-        const float sine = float(std::sin(double(position) * frequency));
-        const float even = values[pair];
-        const float odd = values[pair + 1];
-        values[pair] = even * cosine - odd * sine;
-        values[pair + 1] = even * sine + odd * cosine;
-    }
-}
-
 } // namespace
 
 void attention_forward(const Matrix &input, const LayerWeights &weights,
@@ -84,17 +71,10 @@ void attention_forward(const Matrix &input, const LayerWeights &weights,
     project(input, weights.key, key, reference);
     project(input, weights.value, value, reference);
 
+    RotaryEmbedding rotary(config.head_dim);
     for (size_t position = 0; position < sequence; position++) {
-        for (size_t head = 0; head < config.heads; head++) {
-            const size_t offset = position * config.dim +
-                                  head * config.head_dim;
-            rotate_vector(query.data() + offset, config.head_dim, position);
-        }
-        for (size_t head = 0; head < kv_heads; head++) {
-            const size_t offset =
-                position * kv_dim + head * config.head_dim;
-            rotate_vector(key.data() + offset, config.head_dim, position);
-        }
+        rotary.apply(query.data() + position * config.dim, config.heads, position);
+        rotary.apply(key.data() + position * kv_dim, kv_heads, position);
     }
 
     Matrix context(sequence, config.dim);

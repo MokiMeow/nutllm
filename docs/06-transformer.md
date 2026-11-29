@@ -63,6 +63,15 @@ Cheaper and what Llama-family models use.
 
 ## RoPE (rotary position embeddings)
 
+The decoder computes the inverse frequencies once per rotary scratch object.
+For each token position it computes one row of sine and cosine factors and
+shares the factors across query heads, key heads, and incremental decoder
+layers. The longer context lives in the KV cache. Rotary scratch retains
+only the current position and uses eight bytes of numeric storage per
+head dimension, independent of context length. The scalar RoPE reference
+remains separate for numerical checks. The shared-factor approach also
+appears in the [llama.cpp CPU rotary kernel](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-et/et-kernels/src/rope_f32.c).
+
 Position is encoded by *rotating* pairs of dimensions in Q and K by an angle
 proportional to the position. No learned position table; relative position falls
 out of the dot product naturally. Applied to Q and K only: never to V.

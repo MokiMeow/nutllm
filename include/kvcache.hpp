@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "loader.hpp"
+#include "ops.hpp"
 
 class KVCache {
 public:
@@ -20,6 +21,9 @@ public:
     void store(size_t layer, size_t position, const float *key,
                const float *value);
     void set_length(size_t length);
+    void rotate_heads(float *heads, size_t count, size_t position) {
+        rotary_.apply(heads, count, position);
+    }
 
 private:
     size_t offset(size_t layer, size_t head, size_t position) const;
@@ -27,6 +31,7 @@ private:
     ModelConfig config_;
     std::vector<float> keys_;
     std::vector<float> values_;
+    RotaryEmbedding rotary_;
     size_t length_ = 0;
 };
 

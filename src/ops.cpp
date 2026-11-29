@@ -196,7 +196,53 @@ void rope_reference(float *query, float *key, size_t sequence,
 
 void rope(float *query, float *key, size_t sequence, size_t dimensions,
           size_t position_offset, float theta) {
-    rope_reference(query, key, sequence, dimensions, position_offset, theta);
+    const size_t elements =
+        checked_elements(sequence, dimensions, "rope: invalid dimensions");
+    require_pointer(query, elements, "rope: null query");
+    require_pointer(key, elements, "rope: null key");
+    RotaryEmbedding rotary(dimensions, theta);
+    for (size_t position = 0; position < sequence; position++) {
+        rotary.apply(query + position * dimensions, 1, position_offset + position);
+        rotary.apply(key + position * dimensions, 1, position_offset + position);
+    }
+}
+
+RotaryEmbedding::RotaryEmbedding(size_t dimensions, float theta) {
+    if (dimensions == 0 || dimensions % 2 != 0 ||
+        theta <= 0.0f || !std::isfinite(theta))
+        throw std::invalid_argument("rope: invalid shape or theta");
+    const size_t pairs = dimensions / 2;
+    frequencies_.resize(pairs);
+    cosines_.resize(pairs);
+    sines_.resize(pairs);
+    for (size_t pair = 0; pair < pairs; pair++)
+        frequencies_[pair] = std::pow(double(theta), -double(2 * pair) / double(dimensions));
+}
+
+void RotaryEmbedding::apply(float *heads, size_t count, size_t position) {
+    const size_t pairs = frequencies_.size();
+    const size_t dimensions = pairs * 2;
+    if (count == 0)
+        return;
+    require_pointer(heads, checked_elements(count, dimensions, "rope: invalid head count"),
+                    "rope: null heads");
+    if (position_ != position) {
+        for (size_t pair = 0; pair < pairs; pair++) {
+            const double angle = double(position) * frequencies_[pair];
+            cosines_[pair] = float(std::cos(angle));
+            sines_[pair] = float(std::sin(angle));
+        }
+        position_ = position;
+    }
+    for (size_t head = 0; head < count; head++) {
+        float *values = heads + head * dimensions;
+        for (size_t pair = 0; pair < pairs; pair++) {
+            const float even = values[2 * pair];
+            const float odd = values[2 * pair + 1];
+            values[2 * pair] = even * cosines_[pair] - odd * sines_[pair];
+            values[2 * pair + 1] = even * sines_[pair] + odd * cosines_[pair];
+        }
+    }
 }
 
 void add_inplace(float *destination, const float *source, size_t size) {

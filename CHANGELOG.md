@@ -30,6 +30,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Share rotary position factors across query and key heads and across
+  incremental decoder layers with bounded scratch storage.
 - Recorded the negative packing result at 512 and 1024 and retained the faster
   register-blocked SIMD production kernel.
 - Expanded the README with architecture, requirements, limitations, and a

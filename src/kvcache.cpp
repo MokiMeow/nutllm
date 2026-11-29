@@ -45,19 +45,6 @@ void project_row(const float *input, const Matrix &weights, float *output,
     linear_threaded(input, weights, output, thread_count);
 }
 
-void rotate_vector(float *values, size_t dimensions, size_t position) {
-    for (size_t pair = 0; pair < dimensions; pair += 2) {
-        const double frequency =
-            std::pow(10000.0, -double(pair) / double(dimensions));
-        const float cosine = float(std::cos(double(position) * frequency));
-        const float sine = float(std::sin(double(position) * frequency));
-        const float even = values[pair];
-        const float odd = values[pair + 1];
-        values[pair] = even * cosine - odd * sine;
-        values[pair + 1] = even * sine + odd * cosine;
-    }
-}
-
 void cache_layer_prefill(const Matrix &input, const LayerWeights &weights,
                          const ModelConfig &config, size_t layer,
                          KVCache &cache) {
@@ -68,11 +55,8 @@ void cache_layer_prefill(const Matrix &input, const LayerWeights &weights,
     matmul_simd(normalized, weights.key, key);
     matmul_simd(normalized, weights.value, value);
     for (size_t position = 0; position < input.rows(); position++) {
-        for (size_t head = 0; head < config.effective_kv_heads(); head++) {
-            const size_t offset =
-                position * config.kv_dim() + head * config.head_dim;
-            rotate_vector(key.data() + offset, config.head_dim, position);
-        }
+        cache.rotate_heads(key.data() + position * config.kv_dim(),
+                           config.effective_kv_heads(), position);
         cache.store(layer, position,
                     key.data() + position * config.kv_dim(),
                     value.data() + position * config.kv_dim());
@@ -89,14 +73,8 @@ void attention_step(const float *normalized, const LayerWeights &weights,
     project_row(normalized, weights.query, query.data(), thread_count);
     project_row(normalized, weights.key, key.data(), thread_count);
     project_row(normalized, weights.value, value.data(), thread_count);
-    for (size_t head = 0; head < config.heads; head++) {
-        const size_t offset = head * config.head_dim;
-        rotate_vector(query.data() + offset, config.head_dim, position);
-    }
-    for (size_t head = 0; head < config.effective_kv_heads(); head++) {
-        const size_t offset = head * config.head_dim;
-        rotate_vector(key.data() + offset, config.head_dim, position);
-    }
+    cache.rotate_heads(query.data(), config.heads, position);
+    cache.rotate_heads(key.data(), config.effective_kv_heads(), position);
     cache.store(layer, position, key.data(), value.data());
 
     const float scale = 1.0f / std::sqrt(float(config.head_dim));
@@ -172,7 +150,7 @@ void decoder_layer_step(std::vector<float> &hidden,
 
 KVCache::KVCache(const ModelConfig &config)
     : config_(config), keys_(checked_elements(config)),
-      values_(checked_elements(config)) {
+      values_(checked_elements(config)), rotary_(config.head_dim) {
     config_.validate();
 }
 

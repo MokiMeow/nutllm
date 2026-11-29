@@ -150,9 +150,38 @@ bool test_hand_fixtures() {
     return passed;
 }
 
+bool test_rotary_reuse() {
+    constexpr size_t dimensions = 34;
+    constexpr size_t heads = 5;
+    constexpr float theta = 50000.0f;
+    RotaryEmbedding rotary(dimensions, theta);
+    double difference = 0.0;
+    for (size_t position : {0, 127, 127, 2, 1024}) {
+        std::vector<float> query(heads * dimensions);
+        std::vector<float> key(heads * dimensions);
+        fill_random(query.data(), query.size(), unsigned(position + 1));
+        fill_random(key.data(), key.size(), unsigned(position + 2));
+        auto expected_q = query;
+        auto expected_k = key;
+        for (size_t head = 0; head < heads; head++) {
+            const size_t offset = head * dimensions;
+            rope_reference(expected_q.data() + offset, expected_k.data() + offset,
+                           1, dimensions, position, theta);
+        }
+        rotary.apply(query.data(), heads, position);
+        rotary.apply(key.data(), heads, position);
+        difference = std::max({
+            difference,
+            max_difference(query.data(), expected_q.data(), query.size()),
+            max_difference(key.data(), expected_k.data(), key.size()),
+        });
+    }
+    return check(difference < 2e-5, "rope reuse across heads", difference);
+}
+
 } // namespace
 
 bool run_ops_selftests() {
     std::printf("\ntensor ops (optimised vs reference, tolerance 2e-5)\n");
-    return test_vector_width_edges() && test_hand_fixtures();
+    return test_vector_width_edges() && test_hand_fixtures() && test_rotary_reuse();
 }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
+#include <vector>
 
 #include "tensor.hpp"
 
@@ -24,6 +26,20 @@ void rope_reference(float *query, float *key, size_t sequence,
                     float theta = 10000.0f);
 void rope(float *query, float *key, size_t sequence, size_t dimensions,
           size_t position_offset, float theta = 10000.0f);
+
+// Rotary factors depend on the head width and position, not on the head or
+// layer. Retain one position's factors so extra storage is independent of context.
+class RotaryEmbedding {
+public:
+    explicit RotaryEmbedding(size_t dimensions, float theta = 10000.0f);
+    void apply(float *heads, size_t count, size_t position);
+
+private:
+    std::vector<double> frequencies_;
+    std::vector<float> cosines_;
+    std::vector<float> sines_;
+    std::optional<size_t> position_;
+};
 
 void add_inplace(float *destination, const float *source, size_t size);
 

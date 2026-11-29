@@ -23,19 +23,6 @@ void checked_add(size_t &total, size_t value) {
     total += value;
 }
 
-void rotate_vector(float *values, size_t dimensions, size_t position) {
-    for (size_t pair = 0; pair < dimensions; pair += 2) {
-        const double frequency =
-            std::pow(10000.0, -double(pair) / double(dimensions));
-        const float cosine = float(std::cos(double(position) * frequency));
-        const float sine = float(std::sin(double(position) * frequency));
-        const float even = values[pair];
-        const float odd = values[pair + 1];
-        values[pair] = even * cosine - odd * sine;
-        values[pair + 1] = even * sine + odd * cosine;
-    }
-}
-
 void add_inplace(std::vector<float> &destination,
                  const std::vector<float> &source) {
     for (size_t index = 0; index < destination.size(); index++)
@@ -57,12 +44,8 @@ void attention_step(const float *normalized,
                               thread_count);
     matvec_quantized_threaded(weights.value, normalized, value.data(),
                               thread_count);
-    for (size_t head = 0; head < config.heads; head++)
-        rotate_vector(query.data() + head * config.head_dim,
-                      config.head_dim, position);
-    for (size_t head = 0; head < config.effective_kv_heads(); head++)
-        rotate_vector(key.data() + head * config.head_dim,
-                      config.head_dim, position);
+    cache.rotate_heads(query.data(), config.heads, position);
+    cache.rotate_heads(key.data(), config.effective_kv_heads(), position);
     cache.store(layer, position, key.data(), value.data());
 
     const float scale = 1.0f / std::sqrt(float(config.head_dim));
