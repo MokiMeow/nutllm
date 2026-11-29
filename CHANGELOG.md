@@ -22,6 +22,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An independently testable packed-panel GEMM experiment with reusable
   thread-local A/B scratch panels and AVX2/FMA plus scalar tail handling.
 
+### Changed
+
+- Decode packed FP16 quantization scales exactly with local bit operations
+  and power-of-two multiplication.
+
 ### Fixed
 
 - Fill the FP32 KV cache directly from the projections used by prefill

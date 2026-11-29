@@ -100,6 +100,16 @@ bool run_quant_selftests() {
             packing.packed_byte(0) == 0xf9 &&
             packing.packed_byte(1) == 0x72;
 
+        Matrix scale_weights(1, 4);
+        const float scales[] = {0x1p-24f, 1023.0f * 0x1p-24f, 0x1p-14f, 65504.0f};
+        for (size_t i = 0; i < scale_weights.cols(); i++)
+            scale_weights.at(0, i) = 7.0f * scales[i];
+        const auto scale_quantized =
+            QuantizedMatrix::quantize(scale_weights, QuantType::int4, 1);
+        bool scales_ok = true;
+        for (size_t i = 0; i < scale_weights.cols(); i++)
+            scales_ok = scales_ok && scale_quantized.value(0, i) == scale_weights.at(0, i);
+
         Matrix left(3, 5);
         fill_random(left, 606);
         float int8_matmul_ratio = 0.0f;
@@ -195,13 +205,14 @@ bool run_quant_selftests() {
             packing_ok && storage_ok ? "ok" : "FAIL",
             weights.size() * sizeof(float), int8.storage_bytes(),
             int4.storage_bytes());
+        std::printf("  %s exact binary16 scale edges\n", scales_ok ? "ok" : "FAIL");
         std::printf(
             "  %s synthetic perplexity       fp32=%.3f i8=%.3f i4=%.3f\n",
             perplexity_ok ? "ok" : "FAIL", fp32_perplexity,
             int8_perplexity, int4_perplexity);
         return roundtrip_ok && packing_ok && matmul_ok && matvec_ok &&
                block_kernel_ok &&
-               storage_ok && perplexity_ok;
+               storage_ok && perplexity_ok && scales_ok;
     } catch (const std::exception &error) {
         std::printf("  FAIL quantization selftest: %s\n", error.what());
         return false;

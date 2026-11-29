@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -47,12 +48,18 @@ uint16_t positive_float_to_half(float value) {
 }
 
 float positive_half_to_float(uint16_t value) {
-    const unsigned exponent = (value >> 10) & 0x1f;
-    const unsigned mantissa = value & 0x3ff;
-    if (exponent == 0)
-        return std::ldexp(float(mantissa), -24);
-    return std::ldexp(1.0f + float(mantissa) / 1024.0f,
-                      int(exponent) - 15);
+    static_assert(sizeof(float) == sizeof(uint32_t) &&
+                  std::numeric_limits<float>::is_iec559 &&
+                  std::numeric_limits<float>::digits == 24);
+    // Quantization stores only finite, nonnegative binary16 scales.
+    constexpr uint16_t minimum_normal = 1u << 10;
+    if (value < minimum_normal)
+        return float(value) * 0x1p-24f;
+    constexpr uint32_t bias_adjustment = (127u - 15u) << 23;
+    const uint32_t bits = (uint32_t(value) << 13) + bias_adjustment;
+    float decoded;
+    std::memcpy(&decoded, &bits, sizeof(decoded));
+    return decoded;
 }
 
 size_t checked_elements(size_t rows, size_t cols) {

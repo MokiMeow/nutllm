@@ -45,6 +45,12 @@ multiply by the block scale
 FMA into the accumulators
 ```
 
+Packed scales decode exactly to FP32. Normal scales expand the mantissa and
+adjust the exponent bias. Subnormal scales multiply the stored mantissa by
+the exact binary16 unit, `2^-24`. The matvec hot path keeps this conversion
+inside the kernel.
+[Binary16 conversion reference](https://github.com/Maratyszcza/FP16/blob/master/include/fp16/fp16.h)
+
 Memory traffic drops; register work rises slightly. That trade is the whole
 optimisation.
 
