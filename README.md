@@ -149,19 +149,85 @@ make test                          # correctness gate (what CI runs)
   --max-tokens 16 --quant int4 --threads 4 --stats
 ```
 
+## Shared prompt prefixes
+
+```bash
+./build/nutllm --model tests/fixtures/tiny.safetensors \
+  --vocab tests/fixtures/tiny.vocab --merges tests/fixtures/tiny.merges \
+  --prompt H --prompt Hi --stats
+```
+
+One model load serves both prompts, and each prompt completes sequentially
+using the same KV cache. Both print `Hi!`. The FP32 fixture computes 2 prompt
+tokens versus 3 for separate runs. The llama2.c INT4 fixture computes 4
+versus 7 for the same inputs. In both runs, the KV cache uses 1,024 bytes.
+These counts come from the checked-in tiny fixtures.
+[Cache behavior and stats](docs/07-kv-cache.md#reuse-across-prompts).
+
+## Compare FP32 prefill threads
+
+The script runs the same 139-token prompt and 32-token continuation with
+one and two threads. It verifies the checkpoint hashes and requires
+byte-identical greedy output. Compare the reported `prefill_tok_s` on your
+machine. The script also shows decode throughput, since `--threads`
+affects both stages. `kv_cache_bytes` reports the storage reserved for the
+prompt and requested continuation.
+
+```bash
+fixture=$(mktemp -d)
+source=https://huggingface.co/karpathy/tinyllamas/resolve/0bd21da7698eaf29a0d7de3992de8a46ef624add/stories260K
+curl --fail --location "$source/stories260K.bin" --output "$fixture/stories260K.bin"
+curl --fail --location "$source/tok512.bin" --output "$fixture/tok512.bin"
+make BUILD=build/story-scalar ARCH='' all
+bash scripts/verify-prefill.sh build/story-scalar/nutllm "$fixture/stories260K.bin" "$fixture/tok512.bin"
+```
+
+For an AVX2/FMA-capable machine, use `make BUILD=build/story-avx ARCH='-mavx2 -mfma' all`
+and pass `build/story-avx/nutllm` to the same script. This workload uses the
+small trained MIT-licensed Stories260K model. The rates describe this prompt,
+model, compiler configuration, and machine.
+[Upstream checkpoint and license](https://huggingface.co/karpathy/tinyllamas/tree/0bd21da7698eaf29a0d7de3992de8a46ef624add)
+
+For the same check on AArch64 Linux, use the scalar build above. The
+script prints the SHA-256 of the generated text. This fixture produced
+`e2d92dcc370d1617d40ae8fc5739b3a37bb313a299e42168903237735e3e27c7`
+with either thread count in QEMU Linux guests on x86-64 (scalar and
+AVX2/FMA) and AArch64 (scalar).
+
+## Score a prompt
+
+After downloading the pinned Stories260K files above, compare the three
+weight formats on the same text and tokenizer.
+
+```bash
+prompt='Once upon a time, Lily found a red kite. She ran to the garden and told her brother.'
+for format in fp32 int8 int4; do
+  build/story-scalar/nutllm --score --model "$fixture/stories260K.bin" \
+    --tokenizer "$fixture/tok512.bin" --prompt "$prompt" --quant "$format"
+done
+```
+
+Each command prints one JSON object with `format`, `scored_tokens`,
+`mean_nll` in natural log units, and `perplexity` (`exp(mean_nll)`). The
+score uses the actual preceding tokens from the prompt for each prediction.
+Lower means the model assigned more probability to this text with this
+tokenizer. Use the same text and tokenizer to compare weight formats. Results
+for a single prompt describe that prompt.
+[Scoring boundaries and options](docs/03-model-formats.md#score-a-prompt)
+
 ## Requirements
 
-Building requires Linux or WSL2, an x86-64 C++17 compiler, GNU Make, and
-pthreads. AVX2 and FMA provide the measured fast path; builds without them use
-the blocked scalar fallback and report that choice. Real-model verification
-also requires model and tokenizer files supplied outside the repository.
+Build with a C++17 compiler, GNU Make, and pthreads on x86-64 Linux or WSL2.
+On AArch64 Linux, set `ARCH=''` to select the scalar build. AVX2 and FMA
+provide the x86-64 vector kernels. Real-model verification requires model
+and tokenizer files supplied outside the repository.
 
 ## Limitations
 
 nutllm is a CPU-only inference engine, not a training framework or a general
 model server. It supports the documented llama2.c and TinyLlama-compatible
-paths, a single-process runtime, greedy generation, and AVX2-oriented kernels.
-It does not implement CUDA, speculative decoding, batching, distributed
+paths, a single-process runtime, greedy and sampled generation, and AVX2-oriented
+kernels. It does not implement CUDA, speculative decoding, simultaneous batching, distributed
 execution, every GGUF variant, or an OpenAI-compatible service. Model downloads
 remain outside CI, and published throughput applies only to the documented
 machine, model, quantization class, prompt, and token count.

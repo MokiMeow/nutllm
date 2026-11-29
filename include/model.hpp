@@ -37,13 +37,23 @@ struct LayerWeights {
     std::vector<float> ffn_norm;
 };
 
+class KVCache;
+
+struct PrefillCacheTarget {
+    // The caller publishes the cache length after all layers complete.
+    KVCache *cache = nullptr;
+    size_t layer = 0;
+};
+
 void attention_forward(const Matrix &input, const LayerWeights &weights,
                        const ModelConfig &config, Matrix &output,
-                       bool reference = false);
+                       bool reference = false, PrefillCacheTarget target = {},
+                       size_t threads = 1);
 
 void decoder_block(const Matrix &input, const LayerWeights &weights,
                    const ModelConfig &config, Matrix &output,
-                   bool reference = false);
+                   bool reference = false, PrefillCacheTarget target = {},
+                   size_t threads = 1);
 
 void decoder_stack(const Matrix &input,
                    const std::vector<LayerWeights> &layers,

@@ -8,6 +8,16 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Size generation's KV cache from the longest prompt and requested completion,
+  capped by the checkpoint context limit.
+
+- Parallel query heads during FP32 prefill for prompts of at least 64 tokens.
+
+- Repeated `--prompt` and a batch generation API share prefetched token prefixes
+  for FP32, INT8, and INT4. Stats report how many prefix tokens each prompt reuses.
+
+- Top-k sampling for floating-point and quantized generation, with the option
+  to apply top-p to the retained candidate distribution.
 - Malformed checkpoint/tokenizer regression fixtures, Unicode parser coverage,
   and a documented loader trust-boundary review grounded in upstream formats.
 - Correctness-only `--test`, automatic header dependencies, an isolated
@@ -15,7 +25,18 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An independently testable packed-panel GEMM experiment with reusable
   thread-local A/B scratch panels and AVX2/FMA plus scalar tail handling.
 
+### Changed
+
+- Decode packed FP16 quantization scales exactly with local bit operations
+  and power-of-two multiplication.
+
 ### Fixed
+
+- Fill the FP32 KV cache directly from the projections used by prefill
+  attention, avoiding duplicate normalization, projection and key rotation.
+
+- Delay attention score narrowing until after scaling and use a wider
+  RMSNorm reduction when the fast path cannot represent its normalizer.
 
 - Reject oversized/deep or invalid safetensors JSON and overlapping, gapped or
   trailing tensor payloads; support valid Unicode escapes and UTF-8 names.
@@ -25,6 +46,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Stream full-prompt causal attention in 64-score tiles with running
+  normalization, eliminating the production sequence-squared score matrix.
+
+- Share rotary position factors across query and key heads and across
+  incremental decoder layers with bounded scratch storage.
 - Recorded the negative packing result at 512 and 1024 and retained the faster
   register-blocked SIMD production kernel.
 - Expanded the README with architecture, requirements, limitations, and a

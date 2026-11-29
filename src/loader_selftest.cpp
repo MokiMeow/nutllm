@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -6,6 +7,7 @@
 #include "generate.hpp"
 #include "loader.hpp"
 #include "llama2.hpp"
+#include "perplexity.hpp"
 #include "selftest.hpp"
 #include "tokenizer.hpp"
 
@@ -43,6 +45,69 @@ size_t expected_storage_bytes(const ModelWeights &model) {
     return elements * sizeof(float);
 }
 
+template <typename Model>
+bool check_shared_prefix(const Model &model, const std::vector<int> &prefix,
+                         const SamplingConfig &sampling) {
+    auto left = prefix;
+    left.push_back(2);
+    auto right = prefix;
+    right.push_back(3);
+    const size_t capacity = std::min(model.config.max_seq, left.size() + sampling.max_tokens);
+    const size_t cache_bytes = 2 * model.config.layers * capacity *
+                               model.config.kv_dim() * sizeof(float);
+    const std::vector<std::vector<int>> prompts{left, prefix, right, left};
+    const auto results = generate_prompts(model, prompts, sampling);
+    if (results.size() != prompts.size())
+        return false;
+    size_t saved = 0;
+    for (size_t i = 0; i < prompts.size(); i++) {
+        const auto &result = results[i];
+        const size_t reused = i == 0 ? 0 : prefix.size();
+        if (result.tokens != generate_tokens_cached(model, prompts[i], sampling)
+                || result.stats.reused_prefix_tokens != reused
+                || result.stats.kv_cache_bytes != cache_bytes
+                || result.stats.prefill_tokens + reused != prompts[i].size())
+            return false;
+        saved += reused;
+    }
+    return saved == 3 * prefix.size();
+}
+
+bool check_batch_boundaries(const ModelWeights &model, const SamplingConfig &sampling) {
+    const std::vector<int> full(model.config.max_seq, 0);
+    const auto full_results = generate_prompts(model, {full, full}, sampling);
+    if (full_results.size() != 2 || !full_results[0].tokens.empty() ||
+        !full_results[1].tokens.empty() ||
+        full_results[0].stats.prefill_tokens != full.size() ||
+        full_results[1].stats.prefill_tokens != 0 ||
+        full_results[1].stats.reused_prefix_tokens != full.size() ||
+        !generate_prompts(model, {}, sampling).empty())
+        return false;
+    SamplingConfig prefill_only = sampling;
+    prefill_only.max_tokens = 0;
+    GenerationStats stats;
+    if (!generate_tokens_cached(model, {0}, prefill_only, &stats).empty() ||
+        stats.kv_cache_bytes != 2 * model.config.layers * model.config.kv_dim() * sizeof(float))
+        return false;
+    try {
+        (void)generate_prompts(model, {{0}, {0, -1}}, sampling);
+    } catch (const std::out_of_range &) {
+        return true;
+    }
+    return false;
+}
+
+bool check_score_overflow() {
+    auto model = load_model("tests/fixtures/tiny.safetensors");
+    model.lm_head.at(1, 0) = 1000.0f;
+    try {
+        (void)score_prompt(model, {0, 2}, 1);
+    } catch (const std::overflow_error &) {
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 bool run_loader_selftests() {
@@ -70,13 +135,21 @@ bool run_loader_selftests() {
             generate_tokens(model, prompt, sampled);
         const std::vector<int> sampled_second =
             generate_tokens(model, prompt, sampled);
+        SamplingConfig top_one = sampled;
+        top_one.top_k = 1;
+        top_one.temperature = 100.0f;
+        SamplingConfig unbounded = sampled;
+        unbounded.top_k = model.config.vocab_size + 1;
 
         const bool generation_ok =
             model.config.layers == 2 && model.config.eos_token == 3 &&
             model.storage_bytes() == expected_storage_bytes(model) &&
             first == second && first == std::vector<int>({1, 2}) &&
             tokenizer.decode(complete) == "Hi!" &&
-            sampled_first == sampled_second;
+            sampled_first == sampled_second &&
+            generate_tokens(model, prompt, unbounded) == sampled_first &&
+            generate_tokens(model, prompt, top_one) == first &&
+            generate_tokens_cached(model, prompt, top_one) == first;
         const bool malformed_ok = expect_rejected_truncation();
         ModelWeights llama2 =
             load_llama2c_model("tests/fixtures/tiny-llama2.bin");
@@ -114,6 +187,17 @@ bool run_loader_selftests() {
             llama2_int8_generated == llama2_generated &&
             llama2_int4_generated == llama2_generated &&
             llama2_tokenizer.decode(llama2_complete) == "Hi!";
+        const auto unrelated = generate_prompts(model, {{0}, {1}}, greedy);
+        const bool batch_ok =
+            unrelated.size() == 2 &&
+            unrelated[0].tokens == generate_tokens_cached(model, {0}, greedy) &&
+            unrelated[1].tokens == generate_tokens_cached(model, {1}, greedy) &&
+            unrelated[1].stats.reused_prefix_tokens == 0 &&
+            check_batch_boundaries(model, greedy) &&
+            check_shared_prefix(model, prompt, sampled) &&
+            check_shared_prefix(llama2, llama2_prompt, greedy) &&
+            check_shared_prefix(llama2_int8, llama2_prompt, greedy) &&
+            check_shared_prefix(llama2_int4, llama2_prompt, greedy);
         std::printf(
             "  %s loader mmap/config + deterministic generation: %s\n",
             generation_ok && malformed_ok ? "ok" : "FAIL",
@@ -122,7 +206,11 @@ bool run_loader_selftests() {
                     malformed_ok ? "ok" : "FAIL");
         std::printf("  %s llama2.c fp32/INT8/INT4 + tokenizer: Hi!\n",
                     llama2_ok ? "ok" : "FAIL");
-        return generation_ok && malformed_ok && llama2_ok;
+        std::printf("  %s shared-prefix branches and reuse counters across fp32/INT8/INT4\n",
+                    batch_ok ? "ok" : "FAIL");
+        const bool score_ok = check_score_overflow();
+        std::printf("  %s score rejects overflowing perplexity\n", score_ok ? "ok" : "FAIL");
+        return generation_ok && malformed_ok && llama2_ok && batch_ok && score_ok;
     } catch (const std::exception &error) {
         std::printf("  FAIL loader selftest: %s\n", error.what());
         return false;

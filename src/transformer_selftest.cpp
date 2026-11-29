@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -37,10 +38,11 @@ double max_difference(const Matrix &left, const Matrix &right,
         return std::numeric_limits<double>::infinity();
     double difference = 0.0;
     for (size_t index = 0; index < compared_rows * left.cols(); index++) {
-        difference = std::max(
-            difference,
-            std::fabs(double(left.data()[index]) -
-                      double(right.data()[index])));
+        const double delta = std::fabs(double(left.data()[index]) -
+                                       double(right.data()[index]));
+        if (!std::isfinite(delta))
+            return std::numeric_limits<double>::infinity();
+        difference = std::max(difference, delta);
     }
     return difference;
 }
@@ -150,6 +152,62 @@ bool decoder_matches_reference() {
                   std::max(reference_difference, repeat_difference));
 }
 
+bool streamed_attention_matches_dense() {
+    const ModelConfig config{1, 4, 24, 6, 24, 256, 129, 255, 2};
+    LayerWeights weights(config);
+    std::mt19937 random(20261129);
+    fill_random(weights.query, random, 2.0f);
+    fill_random(weights.key, random, 2.0f);
+    fill_random(weights.value, random, 0.25f);
+    identity(weights.output);
+    double difference = 0.0;
+    double threaded_difference = 0.0;
+    for (size_t length : {1, 63, 64, 65, 129}) {
+        Matrix input(length, config.dim);
+        Matrix dense(length, config.dim);
+        Matrix streamed(length, config.dim);
+        Matrix threaded(length, config.dim);
+        fill_random(input, random, 0.65f);
+        attention_forward(input, weights, config, dense, true);
+        attention_forward(input, weights, config, streamed);
+        attention_forward(input, weights, config, threaded, false, {}, 3);
+        difference = std::max(difference, max_difference(dense, streamed));
+        threaded_difference =
+            std::max(threaded_difference, max_difference(streamed, threaded));
+    }
+    const bool dense_matches = report(difference < 2e-5, "streamed GQA tile edges", difference);
+    const bool threaded_matches = report(threaded_difference == 0.0,
+                                         "threaded GQA matches serial", threaded_difference);
+    return dense_matches && threaded_matches;
+}
+
+bool attention_scales_in_double_before_narrowing() {
+    const ModelConfig config{1, 1, 64, 64, 64, 8, 1, 7};
+    LayerWeights weights(config);
+    identity(weights.query);
+    identity(weights.key);
+    identity(weights.value);
+    identity(weights.output);
+    Matrix input(1, config.dim);
+    Matrix output(1, config.dim);
+    input.zero();
+    input.at(0, 0) = 3e19f;
+    double difference = 0.0;
+    for (bool reference : {false, true}) {
+        attention_forward(input, weights, config, output, reference);
+        difference = std::max(difference, max_difference(input, output));
+    }
+    input.at(0, 0) = 3e20f;
+    for (bool reference : {false, true}) {
+        try {
+            attention_forward(input, weights, config, output, reference);
+            return report(false, "scaled score range diagnostic");
+        } catch (const std::overflow_error &) {
+        }
+    }
+    return report(difference == 0.0, "finite scaled attention score", difference);
+}
+
 std::string hex_encode(const std::string &token) {
     static const char digits[] = "0123456789abcdef";
     std::string output;
@@ -219,6 +277,8 @@ bool run_transformer_selftests() {
     passed = attention_fixture_matches() && passed;
     passed = causal_mask_blocks_future() && passed;
     passed = decoder_matches_reference() && passed;
+    passed = streamed_attention_matches_dense() && passed;
+    passed = attention_scales_in_double_before_narrowing() && passed;
     passed = tokenizer_round_trips() && passed;
     return passed;
 }

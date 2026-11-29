@@ -15,21 +15,16 @@
 
 namespace {
 
-size_t checked_elements(const ModelConfig &config) {
+size_t checked_elements(const ModelConfig &config, size_t capacity) {
     config.validate();
+    if (capacity == 0 || capacity > config.max_seq)
+        throw std::invalid_argument("kv cache: invalid capacity");
     if (config.layers >
-        std::numeric_limits<size_t>::max() / config.max_seq ||
-        config.layers * config.max_seq >
+        std::numeric_limits<size_t>::max() / capacity ||
+        config.layers * capacity >
             std::numeric_limits<size_t>::max() / config.kv_dim())
         throw std::length_error("kv cache: dimensions overflow");
-    return config.layers * config.max_seq * config.kv_dim();
-}
-
-void normalize_rows(const Matrix &input, const std::vector<float> &weights,
-                    Matrix &output) {
-    for (size_t row = 0; row < input.rows(); row++)
-        rmsnorm(input.data() + row * input.cols(), weights.data(),
-                output.data() + row * output.cols(), input.cols(), 1e-5f);
+    return config.layers * capacity * config.kv_dim();
 }
 
 void copy_embedding(const ModelWeights &model, int token, float *output) {
@@ -45,40 +40,6 @@ void project_row(const float *input, const Matrix &weights, float *output,
     linear_threaded(input, weights, output, thread_count);
 }
 
-void rotate_vector(float *values, size_t dimensions, size_t position) {
-    for (size_t pair = 0; pair < dimensions; pair += 2) {
-        const double frequency =
-            std::pow(10000.0, -double(pair) / double(dimensions));
-        const float cosine = float(std::cos(double(position) * frequency));
-        const float sine = float(std::sin(double(position) * frequency));
-        const float even = values[pair];
-        const float odd = values[pair + 1];
-        values[pair] = even * cosine - odd * sine;
-        values[pair + 1] = even * sine + odd * cosine;
-    }
-}
-
-void cache_layer_prefill(const Matrix &input, const LayerWeights &weights,
-                         const ModelConfig &config, size_t layer,
-                         KVCache &cache) {
-    Matrix normalized(input.rows(), config.dim);
-    Matrix key(input.rows(), config.kv_dim());
-    Matrix value(input.rows(), config.kv_dim());
-    normalize_rows(input, weights.attention_norm, normalized);
-    matmul_simd(normalized, weights.key, key);
-    matmul_simd(normalized, weights.value, value);
-    for (size_t position = 0; position < input.rows(); position++) {
-        for (size_t head = 0; head < config.effective_kv_heads(); head++) {
-            const size_t offset =
-                position * config.kv_dim() + head * config.head_dim;
-            rotate_vector(key.data() + offset, config.head_dim, position);
-        }
-        cache.store(layer, position,
-                    key.data() + position * config.kv_dim(),
-                    value.data() + position * config.kv_dim());
-    }
-}
-
 void attention_step(const float *normalized, const LayerWeights &weights,
                     const ModelConfig &config, size_t layer, size_t position,
                     KVCache &cache, float *output, size_t thread_count) {
@@ -89,14 +50,8 @@ void attention_step(const float *normalized, const LayerWeights &weights,
     project_row(normalized, weights.query, query.data(), thread_count);
     project_row(normalized, weights.key, key.data(), thread_count);
     project_row(normalized, weights.value, value.data(), thread_count);
-    for (size_t head = 0; head < config.heads; head++) {
-        const size_t offset = head * config.head_dim;
-        rotate_vector(query.data() + offset, config.head_dim, position);
-    }
-    for (size_t head = 0; head < config.effective_kv_heads(); head++) {
-        const size_t offset = head * config.head_dim;
-        rotate_vector(key.data() + offset, config.head_dim, position);
-    }
+    cache.rotate_heads(query.data(), config.heads, position);
+    cache.rotate_heads(key.data(), config.effective_kv_heads(), position);
     cache.store(layer, position, key.data(), value.data());
 
     const float scale = 1.0f / std::sqrt(float(config.head_dim));
@@ -116,7 +71,7 @@ void attention_step(const float *normalized, const LayerWeights &weights,
                  dimension++)
                 dot += double(query[head_offset + dimension]) *
                        double(cached_key[dimension]);
-            scores[cached_position] = float(dot) * scale;
+            scores[cached_position] = scaled_attention_score(dot, scale);
             maximum = std::max(maximum, scores[cached_position]);
         }
         double total = 0.0;
@@ -171,10 +126,12 @@ void decoder_layer_step(std::vector<float> &hidden,
 } // namespace
 
 KVCache::KVCache(const ModelConfig &config)
-    : config_(config), keys_(checked_elements(config)),
-      values_(checked_elements(config)) {
-    config_.validate();
-}
+    : KVCache(config, config.max_seq) {}
+
+KVCache::KVCache(const ModelConfig &config, size_t capacity)
+    : config_(config), capacity_(capacity),
+      keys_(checked_elements(config, capacity)), values_(keys_.size()),
+      rotary_(config.head_dim) {}
 
 size_t KVCache::memory_bytes() const {
     if (keys_.size() >
@@ -196,11 +153,9 @@ bool KVCache::compatible(const ModelConfig &config) const {
 size_t KVCache::offset(size_t layer, size_t head, size_t position) const {
     if (layer >= config_.layers ||
         head >= config_.effective_kv_heads() ||
-        position >= config_.max_seq)
+        position >= capacity_)
         throw std::out_of_range("kv cache: index out of range");
-    return ((layer * config_.effective_kv_heads() + head) *
-                config_.max_seq +
-            position) *
+    return ((layer * config_.effective_kv_heads() + head) * capacity_ + position) *
            config_.head_dim;
 }
 
@@ -229,7 +184,7 @@ void KVCache::store(size_t layer, size_t position, const float *key_data,
 }
 
 void KVCache::set_length(size_t length) {
-    if (length > config_.max_seq)
+    if (length > capacity_)
         throw std::length_error("kv cache: context exceeds capacity");
     length_ = length;
 }
@@ -242,7 +197,7 @@ Matrix prefill_tokens(const ModelWeights &model,
         throw std::invalid_argument("kv cache: model configuration mismatch");
     if (model.layers.size() != model.config.layers)
         throw std::invalid_argument("kv cache: layer count mismatch");
-    if (tokens.empty() || tokens.size() > model.config.max_seq)
+    if (tokens.empty() || tokens.size() > cache.capacity())
         throw std::invalid_argument("kv cache: invalid prefill length");
     if (thread_count == 0)
         throw std::invalid_argument("kv cache: zero threads");
@@ -252,10 +207,9 @@ Matrix prefill_tokens(const ModelWeights &model,
         copy_embedding(model, tokens[row],
                        current.data() + row * model.config.dim);
     for (size_t layer = 0; layer < model.config.layers; layer++) {
-        cache_layer_prefill(current, model.layers[layer], model.config,
-                            layer, cache);
         Matrix next(tokens.size(), model.config.dim);
-        decoder_block(current, model.layers[layer], model.config, next);
+        decoder_block(current, model.layers[layer], model.config, next, false,
+                      {&cache, layer}, thread_count);
         current = std::move(next);
     }
     cache.set_length(tokens.size());
@@ -271,7 +225,7 @@ std::vector<float> decode_token(const ModelWeights &model, int token,
         throw std::invalid_argument("kv cache: layer count mismatch");
     if (thread_count == 0)
         throw std::invalid_argument("kv cache: zero threads");
-    if (cache.length() >= model.config.max_seq)
+    if (cache.length() >= cache.capacity())
         throw std::length_error("kv cache: context is full");
     const size_t position = cache.length();
     std::vector<float> hidden(model.config.dim);

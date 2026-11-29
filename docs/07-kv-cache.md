@@ -22,6 +22,11 @@ decode   (each new token):    compute K,V for 1 token,
 
 Cost per generated token drops from O(n²) to O(n).
 
+During FP32 prefill, each decoder layer stores the same projected values and
+rotated keys its attention reads. K/V projection and key rotation therefore
+run once per layer, and the cache length is published after every layer
+finishes successfully.
+
 ## Two regimes, two bottlenecks
 
 This is the key insight of the whole engine:
@@ -44,14 +49,17 @@ decode barely at all. Optimise each phase for its own bottleneck.
 ## Memory cost
 
 ```
-bytes = 2 (K and V) × layers × kv_heads × head_dim × max_seq × sizeof(elem)
+bytes = 2 (K and V) × layers × kv_heads × head_dim × allocated_positions × sizeof(elem)
 ```
 
 The implementation stores `[layer][kv_head][position][head_dim]`, so one KV
-head's history is contiguous during attention. It allocates the full capacity
-once and never moves it during generation. For ordinary multi-head attention
-`kv_heads == heads`; grouped-query attention lets several query heads share one
-KV head and reduces cache memory in direct proportion.
+head's history is contiguous during attention. Generation reserves key and
+value buffers for the longest prompt plus its requested completion, capped
+by the model's maximum context. The allocation stays in place during
+generation. For ordinary multi-head attention `kv_heads == heads`.
+Grouped-query attention lets several query heads share one KV head and
+reduces cache memory in direct proportion.
+[Transformers cache allocation strategies](https://huggingface.co/docs/transformers/main/kv_cache)
 
 This grows linearly with context length and is often larger than the model
 itself at long context. Mitigations (stretch goals): quantise the cache to INT8,
@@ -61,8 +69,9 @@ is implemented and used by the validated TinyLlama checkpoint (32 query heads,
 
 ## Implementation notes
 
-- **Preallocate** the cache for `max_seq` at load time; growing it mid-generation
-  means reallocation and copying in the hot path.
+- **Preallocate** after tokenizing. The generation budget bounds the number
+  of positions written. Direct `KVCache(config)` users can still request the
+  model's full context, and a second constructor accepts a smaller bound.
 - **Layout matters**: store K as `[layer][kv_head][seq][head_dim]` so attention
   reads contiguously along the sequence axis.
 - **Correctness test**: generating with the cache must produce *identical*
@@ -93,3 +102,28 @@ exactly:
 ```
 2 × 1 layer × 4 heads × 16 head_dim × 256 positions × 4 bytes
 ```
+
+## Reuse across prompts
+
+Repeat `--prompt` in one command to load the model once and share the
+longest common **token** prefix among the prompts. Each full string is
+tokenized independently, so a text prefix split by a merge is never reused
+as the wrong token sequence. Each completion restarts from the configured
+seed. The algorithm retains one KV cache and makes the earlier branch's
+suffix invisible before writing a new branch.
+
+```sh
+./build/nutllm --model tests/fixtures/tiny.safetensors \
+  --vocab tests/fixtures/tiny.vocab --merges tests/fixtures/tiny.merges \
+  --prompt H --prompt Hi --stats
+```
+
+`prefill_tokens` counts computed prompt tokens. The first prompt accounts
+for the shared prefill, and later prompts report their avoided work as
+`reused_prefix_tokens`. Branch suffixes use the single-token decode kernel,
+so FP32 rounding may differ from separately batched matrix prefill.
+`kv_cache_bytes` reports the allocated size of the shared key and value buffers.
+Every prompt in a run reports the same allocation. It is allocated once.
+The cache works with SafeTensors FP32 and llama2.c FP32, INT8, and INT4.
+
+See [Transformers prefix caching](https://huggingface.co/docs/transformers/main/kv_cache#prefill-a-cache-prefix-caching).

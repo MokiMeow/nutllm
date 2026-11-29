@@ -58,6 +58,31 @@ The model and byte-BPE files are deliberately separate:
 
 The default is deterministic greedy sampling. `--temperature`, `--top-p`, and
 `--seed` enable reproducible nucleus sampling.
+With a positive temperature, `--top-k K` keeps the K highest-scoring tokens
+before applying top-p to their remaining probability mass. Equal scores use
+token ID order. For 0 < K < vocabulary size, the sampler scans the logits
+with a heap of at most K candidates and computes exponentials only for those
+candidates. Zero or a K at least as large as the vocabulary leaves the
+candidate set unchanged. K equal to one gives the greedy result.
+This follows the sampling controls documented by
+[Hugging Face Transformers](https://huggingface.co/docs/transformers/main_classes/text_generation).
+
+## Score a prompt
+
+`--score` evaluates one `--prompt` in the model's original token order.
+Each encoded token except the first supplies a next-token target. llama2.c
+tokenization includes BOS as initial context and appends no EOS. Native Byte
+BPE adds neither token. Embedded text tokens are scored normally with either
+format. Inputs with fewer than two encoded tokens or more tokens than the
+checkpoint context length are rejected. Scoring retains one vocabulary-sized
+logit vector and a KV cache for the input positions used for prediction.
+
+`--threads` and compatible `--quant` formats work in score mode. Generation
+options (`--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, and
+`--stats`) and repeated prompts are rejected. JSON output goes to stdout and
+diagnostics go to stderr. The calculation uses next-token negative log
+likelihood, with max-subtracted log-sum-exp across the full vocabulary.
+[llama.cpp perplexity methodology](https://github.com/ggml-org/llama.cpp/blob/master/tools/perplexity/README.md)
 
 ## llama2.c checkpoints
 

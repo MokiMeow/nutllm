@@ -4,10 +4,12 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 #include "generate.hpp"
 #include "kvcache.hpp"
+#include "matmul.hpp"
 #include "selftest.hpp"
 
 namespace {
@@ -60,6 +62,44 @@ float last_row_diff(const Matrix &reference,
     return worst;
 }
 
+bool prefill_slots_match(const ModelWeights &model,
+                         const std::vector<int> &tokens, const KVCache &cache) {
+    const ModelConfig &config = model.config;
+    const LayerWeights &layer = model.layers.front();
+    Matrix normalized(tokens.size(), config.dim);
+    Matrix keys(tokens.size(), config.kv_dim());
+    Matrix values(tokens.size(), config.kv_dim());
+    for (size_t position = 0; position < tokens.size(); position++) {
+        const float *embedding =
+            model.embeddings.data() + size_t(tokens[position]) * config.dim;
+        rmsnorm_reference(embedding, layer.attention_norm.data(),
+                          normalized.data() + position * config.dim,
+                          config.dim, 1e-5f);
+    }
+    matmul_naive(normalized, layer.key, keys);
+    matmul_naive(normalized, layer.value, values);
+
+    std::vector<float> unused_query(config.head_dim, 0.0f);
+    for (size_t position = 0; position < tokens.size(); position++) {
+        for (size_t head = 0; head < config.effective_kv_heads(); head++) {
+            const size_t offset =
+                position * config.kv_dim() + head * config.head_dim;
+            float *expected_key = keys.data() + offset;
+            rope_reference(unused_query.data(), expected_key, 1,
+                           config.head_dim, position);
+            for (size_t lane = 0; lane < config.head_dim; lane++) {
+                const float key_error =
+                    std::fabs(cache.key(0, head, position)[lane] - expected_key[lane]);
+                const float value_error = std::fabs(
+                    cache.value(0, head, position)[lane] - values.data()[offset + lane]);
+                if (!(key_error < 1e-6f && value_error < 1e-6f))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool run_kvcache_selftests() {
@@ -71,6 +111,7 @@ bool run_kvcache_selftests() {
         const std::vector<int> prefix{0, 1, 2};
         Matrix cached_prefix =
             prefill_tokens(random_model, prefix, cache);
+        const bool slots_ok = prefill_slots_match(random_model, prefix, cache);
         Matrix reference_prefix = uncached_hidden(random_model, prefix);
         std::vector<float> cached_prefix_last(config.dim);
         std::memcpy(
@@ -92,6 +133,32 @@ bool run_kvcache_selftests() {
         const bool layout_ok =
             cache.length() == extended.size() &&
             cache.memory_bytes() == expected_bytes;
+        KVCache bounded(config, extended.size());
+        (void)prefill_tokens(random_model, prefix, bounded);
+        const auto bounded_next = decode_token(random_model, 3, bounded, 3);
+        bool bounds_ok = bounded.capacity() == extended.size() &&
+                         bounded.length() == extended.size() &&
+                         bounded.memory_bytes() == expected_bytes / 4 &&
+                         bounded_next == cached_next;
+        try {
+            (void)decode_token(random_model, 4, bounded);
+            bounds_ok = false;
+        } catch (const std::length_error &) {
+            bounds_ok = bounds_ok && bounded.length() == extended.size();
+        }
+        try {
+            (void)prefill_tokens(random_model, {0, 1, 2, 3, 4}, bounded);
+            bounds_ok = false;
+        } catch (const std::invalid_argument &) {
+            bounds_ok = bounds_ok && bounded.length() == extended.size();
+        }
+        random_model.layers.back().attention_norm.clear();
+        bool failed_prefill_hidden = false;
+        try {
+            (void)prefill_tokens(random_model, prefix, cache);
+        } catch (const std::invalid_argument &) {
+            failed_prefill_hidden = cache.length() == 0;
+        }
 
         ModelWeights tiny =
             load_model("tests/fixtures/tiny.safetensors");
@@ -121,7 +188,12 @@ bool run_kvcache_selftests() {
         std::printf(
             "  %s cached/uncached token ids  prompts=4 bytes=%zu\n",
             token_ids_ok && layout_ok ? "ok" : "FAIL", cache.memory_bytes());
-        return numerical_ok && token_ids_ok && layout_ok;
+        std::printf("  %s cached prefill K/V slots\n", slots_ok ? "ok" : "FAIL");
+        std::printf("  %s failed prefill keeps cache empty\n",
+                    failed_prefill_hidden ? "ok" : "FAIL");
+        std::printf("  %s bounded cache capacity and decode\n", bounds_ok ? "ok" : "FAIL");
+        return numerical_ok && token_ids_ok && layout_ok && slots_ok &&
+               failed_prefill_hidden && bounds_ok;
     } catch (const std::exception &error) {
         std::printf("  FAIL kv cache selftest: %s\n", error.what());
         return false;

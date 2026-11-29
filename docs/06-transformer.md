@@ -63,6 +63,15 @@ Cheaper and what Llama-family models use.
 
 ## RoPE (rotary position embeddings)
 
+The decoder computes the inverse frequencies once per rotary scratch object.
+For each token position it computes one row of sine and cosine factors and
+shares the factors across query heads, key heads, and incremental decoder
+layers. The longer context lives in the KV cache. Rotary scratch retains
+only the current position and uses eight bytes of numeric storage per
+head dimension, independent of context length. The scalar RoPE reference
+remains separate for numerical checks. The shared-factor approach also
+appears in the [llama.cpp CPU rotary kernel](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-et/et-kernels/src/rope_f32.c).
+
 Position is encoded by *rotating* pairs of dimensions in Q and K by an angle
 proportional to the position. No learned position table; relative position falls
 out of the dot product naturally. Applied to Q and K only: never to V.
@@ -80,9 +89,9 @@ short sequence lengths.
 ## Where the time goes
 
 For a small model at short context, **the matmuls are ~90%+ of the work**, which
-is why milestone 0 optimised them first. Attention's quadratic term only
-dominates at long context, and that is what flash-attention-style tiling (a
-stretch goal) addresses.
+is why milestone 0 optimised them first. Causal attention still performs a
+quadratic number of score operations as the prompt grows. Its intermediate
+score storage no longer grows with the square of the prompt length.
 
 ## Testing discipline
 
@@ -95,10 +104,25 @@ single layer's output against a PyTorch dump for the same weights: used as a
 
 The in-memory layout is row-major `[batch=1][sequence][head][head_dim]`; the
 documented logical view `[batch][head][sequence][head_dim]` is obtained by
-strides, without copying into per-head matrices. Q, K, and V projections have
-shape `[sequence, dim]`. RoPE is applied independently to every head's Q/K
-slice, scores above the causal diagonal become negative infinity before
-softmax, and V is never rotated.
+strides, without copying into per-head matrices. Q has shape `[sequence, dim]`.
+K and V have shape `[sequence, kv_dim]` for grouped-query attention. RoPE is
+applied independently to each head's Q/K slice. V stays in projection order.
+The dense reference masks scores above the
+causal diagonal before normalization. FP32 prefill visits only
+visible keys in 64-score tiles. It rescales the running numerator and
+denominator when a tile introduces a larger score, then normalizes the
+context vector once per query row. Each worker uses 64 floats and one
+head-width vector of double-precision accumulators for attention scratch.
+The Q, K, V and context activations remain linear in prompt length.
+
+The scalar implementation follows the [online softmax calculation](https://arxiv.org/abs/1805.02867)
+and [FlashAttention's tiled normalization](https://arxiv.org/abs/2205.14135).
+
+With more than one thread and at least 64 prompt tokens, FP32 prefill
+distributes query heads across the worker pool. Workers read the same
+projected K/V buffers and write disjoint query-head slices. Each head's
+reduction order stays the same.
+[oneDNN thread-pool approach](https://uxlfoundation.github.io/oneDNN/dev_guide_threadpool.html)
 
 `decoder_block` implements pre-normalized attention plus a pre-normalized
 SwiGLU feed-forward residual. The incremental decoder applies the same block to
@@ -119,3 +143,10 @@ The correctness gate compares vector-width edges at 7, 8, 9, 33, and 64
 elements with tolerance `2e-5`. Softmax always subtracts the row maximum, RoPE
 requires an even dimension and rotates Q and K together, and dependency-free
 scalar fallbacks keep the build portable when AVX2 is unavailable.
+
+Attention scales each double-precision dot product before storing its FP32
+score. If the scaled value falls outside FP32 range, inference raises a range
+error. RMSNorm uses its double-precision reference when the fast path's
+regularized mean overflows or falls below the FP32 normal range.
+[Floating-point conversion rules](https://eel.is/c++draft/conv.double) ·
+[RMSNorm paper](https://arxiv.org/abs/1910.07467).
