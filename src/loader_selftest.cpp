@@ -7,6 +7,7 @@
 #include "generate.hpp"
 #include "loader.hpp"
 #include "llama2.hpp"
+#include "perplexity.hpp"
 #include "selftest.hpp"
 #include "tokenizer.hpp"
 
@@ -91,6 +92,17 @@ bool check_batch_boundaries(const ModelWeights &model, const SamplingConfig &sam
     try {
         (void)generate_prompts(model, {{0}, {0, -1}}, sampling);
     } catch (const std::out_of_range &) {
+        return true;
+    }
+    return false;
+}
+
+bool check_score_overflow() {
+    auto model = load_model("tests/fixtures/tiny.safetensors");
+    model.lm_head.at(1, 0) = 1000.0f;
+    try {
+        (void)score_prompt(model, {0, 2}, 1);
+    } catch (const std::overflow_error &) {
         return true;
     }
     return false;
@@ -196,7 +208,9 @@ bool run_loader_selftests() {
                     llama2_ok ? "ok" : "FAIL");
         std::printf("  %s shared-prefix branches and reuse counters across fp32/INT8/INT4\n",
                     batch_ok ? "ok" : "FAIL");
-        return generation_ok && malformed_ok && llama2_ok && batch_ok;
+        const bool score_ok = check_score_overflow();
+        std::printf("  %s score rejects overflowing perplexity\n", score_ok ? "ok" : "FAIL");
+        return generation_ok && malformed_ok && llama2_ok && batch_ok && score_ok;
     } catch (const std::exception &error) {
         std::printf("  FAIL loader selftest: %s\n", error.what());
         return false;

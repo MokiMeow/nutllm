@@ -128,14 +128,16 @@ void run_benchmark(size_t n) {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc > 1 && std::string(argv[1]) == "--model")
+    if (argc > 1 && (std::string(argv[1]) == "--model" ||
+                     std::string(argv[1]) == "--score" ||
+                     std::string(argv[1]) == "--help"))
         return run_model_cli(argc, argv);
 
     const bool test_only = argc > 1 && std::string(argv[1]) == "--test";
     size_t n = 512;
     if (argc > 1 && !test_only)
         n = static_cast<size_t>(std::strtoul(argv[1], nullptr, 10));
-    if (n == 0 || (test_only && argc != 2)) {
+    if (n == 0 || argc > 2) {
         std::fprintf(stderr, "usage: nutllm [matrix-size | --test]\n");
         return 2;
     }

@@ -194,6 +194,27 @@ script prints the SHA-256 of the generated text. This fixture produced
 with either thread count in QEMU Linux guests on x86-64 (scalar and
 AVX2/FMA) and AArch64 (scalar).
 
+## Score a prompt
+
+After downloading the pinned Stories260K files above, compare the three
+weight formats on the same text and tokenizer.
+
+```bash
+prompt='Once upon a time, Lily found a red kite. She ran to the garden and told her brother.'
+for format in fp32 int8 int4; do
+  build/story-scalar/nutllm --score --model "$fixture/stories260K.bin" \
+    --tokenizer "$fixture/tok512.bin" --prompt "$prompt" --quant "$format"
+done
+```
+
+Each command prints one JSON object with `format`, `scored_tokens`,
+`mean_nll` in natural log units, and `perplexity` (`exp(mean_nll)`). The
+score uses the actual preceding tokens from the prompt for each prediction.
+Lower means the model assigned more probability to this text with this
+tokenizer. Use the same text and tokenizer to compare weight formats. Results
+for a single prompt describe that prompt.
+[Scoring boundaries and options](docs/03-model-formats.md#score-a-prompt)
+
 ## Requirements
 
 Build with a C++17 compiler, GNU Make, and pthreads on x86-64 Linux or WSL2.

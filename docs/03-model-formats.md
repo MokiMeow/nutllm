@@ -67,6 +67,23 @@ candidate set unchanged. K equal to one gives the greedy result.
 This follows the sampling controls documented by
 [Hugging Face Transformers](https://huggingface.co/docs/transformers/main_classes/text_generation).
 
+## Score a prompt
+
+`--score` evaluates one `--prompt` in the model's original token order.
+Each encoded token except the first supplies a next-token target. llama2.c
+tokenization includes BOS as initial context and appends no EOS. Native Byte
+BPE adds neither token. Embedded text tokens are scored normally with either
+format. Inputs with fewer than two encoded tokens or more tokens than the
+checkpoint context length are rejected. Scoring retains one vocabulary-sized
+logit vector and a KV cache for the input positions used for prediction.
+
+`--threads` and compatible `--quant` formats work in score mode. Generation
+options (`--max-tokens`, `--temperature`, `--top-k`, `--top-p`, `--seed`, and
+`--stats`) and repeated prompts are rejected. JSON output goes to stdout and
+diagnostics go to stderr. The calculation uses next-token negative log
+likelihood, with max-subtracted log-sum-exp across the full vocabulary.
+[llama.cpp perplexity methodology](https://github.com/ggml-org/llama.cpp/blob/master/tools/perplexity/README.md)
+
 ## llama2.c checkpoints
 
 The real-model adapter also accepts the dependency-free llama2.c binary

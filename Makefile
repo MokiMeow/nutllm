@@ -48,6 +48,7 @@ test: $(BIN)
 	  if [ $$status -ne 0 ]; then echo "FAILED"; exit 1; fi; \
 	  grep -q FAIL $(BUILD)/test.out && { echo "FAILED"; exit 1; }; \
 	  echo "all kernels agree with the reference"
+	@sh tests/score-cli.sh $(BIN)
 
 # Keep sanitizer objects separate from optimized builds; use scalar fallbacks.
 sanitize:

@@ -3,25 +3,74 @@
 #include <stdexcept>
 
 #include "perplexity.hpp"
+#include "kvcache.hpp"
+#include "matmul.hpp"
+#include "quant_model.hpp"
 
-double perplexity(const Matrix &logits,
-                  const std::vector<size_t> &targets) {
+namespace {
+
+double target_loss(const float *logits, size_t columns, size_t target) {
+    if (target >= columns)
+        throw std::out_of_range("perplexity: target out of range");
+    const float *peak = std::max_element(logits, logits + columns);
+    const double maximum = *peak;
+    double tail = 0.0;
+    for (size_t column = 0; column < columns; ++column) {
+        if (!std::isfinite(logits[column]))
+            throw std::runtime_error("perplexity: non-finite logit");
+        if (logits + column != peak)
+            tail += std::exp(double(logits[column]) - maximum);
+    }
+    return std::log1p(tail) + (maximum - double(logits[target]));
+}
+
+template <typename Model, typename Decode>
+PromptScore score(const Model &model, const std::vector<int> &tokens,
+                  size_t threads, Decode decode) {
+    if (tokens.size() < 2)
+        throw std::invalid_argument("score: prompt needs at least two tokens after tokenization");
+    if (tokens.size() > model.config.max_seq)
+        throw std::length_error("score: prompt exceeds model context");
+    if (threads == 0)
+        throw std::invalid_argument("score: zero threads");
+    for (int token : tokens)
+        if (token < 0 || size_t(token) >= model.config.vocab_size)
+            throw std::out_of_range("score: token id out of range");
+
+    const size_t count = tokens.size() - 1;
+    KVCache cache(model.config, count);
+    std::vector<float> normalized(model.config.dim), logits(model.config.vocab_size);
+    double nll = 0.0;
+    for (size_t position = 0; position < count; ++position) {
+        const auto hidden = decode(model, tokens[position], cache, threads);
+        rmsnorm(hidden.data(), model.final_norm.data(), normalized.data(), model.config.dim, 1e-5f);
+        matvec_threaded(model.output_weights(), normalized.data(), logits.data(), threads);
+        nll += target_loss(logits.data(), logits.size(), size_t(tokens[position + 1]));
+    }
+    const double mean = nll / double(count);
+    const double ppl = std::exp(mean);
+    if (!std::isfinite(ppl))
+        throw std::overflow_error("score: perplexity exceeds numeric range");
+    return {count, mean, ppl};
+}
+
+} // namespace
+
+PromptScore score_prompt(const ModelWeights &model, const std::vector<int> &tokens,
+                         size_t threads) {
+    return score(model, tokens, threads, decode_token);
+}
+
+PromptScore score_prompt(const QuantizedModelWeights &model,
+                         const std::vector<int> &tokens, size_t threads) {
+    return score(model, tokens, threads, decode_quantized_token);
+}
+
+double perplexity(const Matrix &logits, const std::vector<size_t> &targets) {
     if (targets.size() != logits.rows() || targets.empty())
         throw std::invalid_argument("perplexity: target count mismatch");
-    double negative_log_likelihood = 0.0;
-    for (size_t row = 0; row < logits.rows(); row++) {
-        if (targets[row] >= logits.cols())
-            throw std::out_of_range("perplexity: target out of range");
-        float maximum = logits.at(row, 0);
-        for (size_t column = 1; column < logits.cols(); column++)
-            maximum = std::max(maximum, logits.at(row, column));
-        double denominator = 0.0;
-        for (size_t column = 0; column < logits.cols(); column++)
-            denominator +=
-                std::exp(double(logits.at(row, column) - maximum));
-        negative_log_likelihood +=
-            std::log(denominator) +
-            double(maximum - logits.at(row, targets[row]));
-    }
-    return std::exp(negative_log_likelihood / double(logits.rows()));
+    double sum = 0.0;
+    for (size_t row = 0; row < logits.rows(); ++row)
+        sum += target_loss(logits.data() + row * logits.cols(), logits.cols(), targets[row]);
+    return std::exp(sum / double(logits.rows()));
 }
