@@ -42,7 +42,7 @@ void copy_matrix(const Matrix &source, Matrix &destination) {
 
 void decoder_block(const Matrix &input, const LayerWeights &weights,
                    const ModelConfig &config, Matrix &output,
-                   bool reference, PrefillCacheTarget target) {
+                   bool reference, PrefillCacheTarget target, size_t threads) {
     config.validate();
     if (input.cols() != config.dim || output.rows() != input.rows() ||
         output.cols() != input.cols())
@@ -52,7 +52,8 @@ void decoder_block(const Matrix &input, const LayerWeights &weights,
     Matrix attention(input.rows(), config.dim);
     Matrix residual(input.rows(), config.dim);
     normalise_rows(input, weights.attention_norm, normalized, reference);
-    attention_forward(normalized, weights, config, attention, reference, target);
+    attention_forward(normalized, weights, config, attention, reference, target,
+                      threads);
     copy_matrix(input, residual);
     add_inplace(residual.data(), attention.data(), residual.size());
 

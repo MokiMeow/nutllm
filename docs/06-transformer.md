@@ -104,18 +104,25 @@ single layer's output against a PyTorch dump for the same weights: used as a
 
 The in-memory layout is row-major `[batch=1][sequence][head][head_dim]`; the
 documented logical view `[batch][head][sequence][head_dim]` is obtained by
-strides, without copying into per-head matrices. Q, K, and V projections have
-shape `[sequence, dim]`. RoPE is applied independently to every head's Q/K
-slice, and V is never rotated. The dense reference masks scores above the
+strides, without copying into per-head matrices. Q has shape `[sequence, dim]`.
+K and V have shape `[sequence, kv_dim]` for grouped-query attention. RoPE is
+applied independently to each head's Q/K slice. V stays in projection order.
+The dense reference masks scores above the
 causal diagonal before normalization. FP32 prefill visits only
 visible keys in 64-score tiles. It rescales the running numerator and
 denominator when a tile introduces a larger score, then normalizes the
-context vector once per query row. Score scratch is 64 floats plus one
-head-width vector of double-precision accumulators. This leaves the Q, K,
-V and context activations linear in prompt length.
+context vector once per query row. Each worker uses 64 floats and one
+head-width vector of double-precision accumulators for attention scratch.
+The Q, K, V and context activations remain linear in prompt length.
 
 The scalar implementation follows the [online softmax calculation](https://arxiv.org/abs/1805.02867)
 and [FlashAttention's tiled normalization](https://arxiv.org/abs/2205.14135).
+
+With more than one thread and at least 64 prompt tokens, FP32 prefill
+distributes query heads across the worker pool. Workers read the same
+projected K/V buffers and write disjoint query-head slices. Each head's
+reduction order stays the same.
+[oneDNN thread-pool approach](https://uxlfoundation.github.io/oneDNN/dev_guide_threadpool.html)
 
 `decoder_block` implements pre-normalized attention plus a pre-normalized
 SwiGLU feed-forward residual. The incremental decoder applies the same block to

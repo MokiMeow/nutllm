@@ -104,9 +104,11 @@ void dense_context(const Matrix &query, const Matrix &key, const Matrix &value,
     }
 }
 
-void streamed_context(const Matrix &query, const Matrix &key, const Matrix &value,
-                      const ModelConfig &config, Matrix &context) {
-    constexpr size_t tile_size = 64;
+constexpr size_t tile_size = 64;
+
+void streamed_context_heads(const Matrix &query, const Matrix &key,
+                            const Matrix &value, const ModelConfig &config,
+                            Matrix &context, size_t first_head, size_t last_head) {
     std::array<float, tile_size> scores;
     std::vector<double> numerator(config.head_dim);
     const size_t head_dim = config.head_dim;
@@ -114,7 +116,7 @@ void streamed_context(const Matrix &query, const Matrix &key, const Matrix &valu
     const size_t query_heads_per_kv = config.heads / config.effective_kv_heads();
     const float inverse_scale = 1.0f / std::sqrt(float(head_dim));
 
-    for (size_t head = 0; head < config.heads; head++) {
+    for (size_t head = first_head; head < last_head; head++) {
         const size_t query_head = head * head_dim;
         const size_t kv_head = (head / query_heads_per_kv) * head_dim;
         for (size_t row = 0; row < query.rows(); row++) {
@@ -163,11 +165,13 @@ void streamed_context(const Matrix &query, const Matrix &key, const Matrix &valu
 
 void attention_forward(const Matrix &input, const LayerWeights &weights,
                        const ModelConfig &config, Matrix &output,
-                       bool reference, PrefillCacheTarget target) {
+                       bool reference, PrefillCacheTarget target, size_t threads) {
     config.validate();
     if (input.cols() != config.dim || output.rows() != input.rows() ||
         output.cols() != config.dim || input.rows() > config.max_seq)
         throw std::invalid_argument("attention: shape exceeds model config");
+    if (threads == 0)
+        throw std::invalid_argument("attention: zero threads");
     if (target.cache &&
         (target.cache->length() != 0 || !target.cache->compatible(config) ||
          target.layer >= config.layers))
@@ -194,9 +198,15 @@ void attention_forward(const Matrix &input, const LayerWeights &weights,
     }
 
     Matrix context(sequence, config.dim);
-    if (reference)
+    if (reference) {
         dense_context(query, key, value, config, context);
-    else
-        streamed_context(query, key, value, config, context);
+    } else if (threads == 1 || sequence < tile_size) {
+        streamed_context_heads(query, key, value, config, context, 0, config.heads);
+    } else {
+        // Workers write separate query-head slices. Shared KV heads are read-only.
+        run_threaded_rows(config.heads, threads, [&](size_t first, size_t last) {
+            streamed_context_heads(query, key, value, config, context, first, last);
+        });
+    }
     project(context, weights.output, output, reference);
 }

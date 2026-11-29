@@ -207,7 +207,7 @@ Matrix prefill_tokens(const ModelWeights &model,
     for (size_t layer = 0; layer < model.config.layers; layer++) {
         Matrix next(tokens.size(), model.config.dim);
         decoder_block(current, model.layers[layer], model.config, next, false,
-                      {&cache, layer});
+                      {&cache, layer}, thread_count);
         current = std::move(next);
     }
     cache.set_length(tokens.size());

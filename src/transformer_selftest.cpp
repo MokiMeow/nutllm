@@ -161,16 +161,24 @@ bool streamed_attention_matches_dense() {
     fill_random(weights.value, random, 0.25f);
     identity(weights.output);
     double difference = 0.0;
+    double threaded_difference = 0.0;
     for (size_t length : {1, 63, 64, 65, 129}) {
         Matrix input(length, config.dim);
         Matrix dense(length, config.dim);
         Matrix streamed(length, config.dim);
+        Matrix threaded(length, config.dim);
         fill_random(input, random, 0.65f);
         attention_forward(input, weights, config, dense, true);
         attention_forward(input, weights, config, streamed);
+        attention_forward(input, weights, config, threaded, false, {}, 3);
         difference = std::max(difference, max_difference(dense, streamed));
+        threaded_difference =
+            std::max(threaded_difference, max_difference(streamed, threaded));
     }
-    return report(difference < 2e-5, "streamed GQA tile edges", difference);
+    const bool dense_matches = report(difference < 2e-5, "streamed GQA tile edges", difference);
+    const bool threaded_matches = report(threaded_difference == 0.0,
+                                         "threaded GQA matches serial", threaded_difference);
+    return dense_matches && threaded_matches;
 }
 
 bool attention_scales_in_double_before_narrowing() {

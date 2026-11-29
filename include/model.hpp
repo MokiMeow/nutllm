@@ -47,11 +47,13 @@ struct PrefillCacheTarget {
 
 void attention_forward(const Matrix &input, const LayerWeights &weights,
                        const ModelConfig &config, Matrix &output,
-                       bool reference = false, PrefillCacheTarget target = {});
+                       bool reference = false, PrefillCacheTarget target = {},
+                       size_t threads = 1);
 
 void decoder_block(const Matrix &input, const LayerWeights &weights,
                    const ModelConfig &config, Matrix &output,
-                   bool reference = false, PrefillCacheTarget target = {});
+                   bool reference = false, PrefillCacheTarget target = {},
+                   size_t threads = 1);
 
 void decoder_stack(const Matrix &input,
                    const std::vector<LayerWeights> &layers,
