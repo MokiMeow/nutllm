@@ -149,6 +149,21 @@ make test                          # correctness gate (what CI runs)
   --max-tokens 16 --quant int4 --threads 4 --stats
 ```
 
+## Shared prompt prefixes
+
+```bash
+./build/nutllm --model tests/fixtures/tiny.safetensors \
+  --vocab tests/fixtures/tiny.vocab --merges tests/fixtures/tiny.merges \
+  --prompt H --prompt Hi --stats
+```
+
+One model load serves both prompts, and each prompt completes sequentially
+using the same KV cache. Both print `Hi!`. The FP32 fixture computes 2 prompt
+tokens versus 3 for separate runs. The llama2.c INT4 fixture computes 4
+versus 7 for the same inputs. In both runs, the KV cache uses 1,024 bytes.
+These counts come from the checked-in tiny fixtures.
+[Cache behavior and stats](docs/07-kv-cache.md#reuse-across-prompts).
+
 ## Requirements
 
 Building requires Linux or WSL2, an x86-64 C++17 compiler, GNU Make, and
@@ -160,8 +175,8 @@ also requires model and tokenizer files supplied outside the repository.
 
 nutllm is a CPU-only inference engine, not a training framework or a general
 model server. It supports the documented llama2.c and TinyLlama-compatible
-paths, a single-process runtime, greedy generation, and AVX2-oriented kernels.
-It does not implement CUDA, speculative decoding, batching, distributed
+paths, a single-process runtime, greedy and sampled generation, and AVX2-oriented
+kernels. It does not implement CUDA, speculative decoding, simultaneous batching, distributed
 execution, every GGUF variant, or an OpenAI-compatible service. Model downloads
 remain outside CI, and published throughput applies only to the documented
 machine, model, quantization class, prompt, and token count.
