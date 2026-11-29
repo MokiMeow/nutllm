@@ -28,4 +28,5 @@ for threads in 1 2; do
 done
 
 cmp "$workdir/1.out" "$workdir/2.out"
+sha256sum < "$workdir/1.out"
 echo "Greedy output matches for one and two threads."
