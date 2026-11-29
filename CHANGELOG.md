@@ -30,6 +30,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Stream full-prompt causal attention in 64-score tiles with running
+  normalization, eliminating the production sequence-squared score matrix.
+
 - Share rotary position factors across query and key heads and across
   incremental decoder layers with bounded scratch storage.
 - Recorded the negative packing result at 512 and 1024 and retained the faster

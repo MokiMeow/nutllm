@@ -4,6 +4,8 @@
  * for this educational inference engine. Heads are contiguous slices of each
  * sequence row; they are a layout, not separate matrices. */
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -50,35 +52,11 @@ void project(const Matrix &input, const Matrix &weights, Matrix &output,
         matmul_simd(input, weights, output);
 }
 
-} // namespace
-
-void attention_forward(const Matrix &input, const LayerWeights &weights,
-                       const ModelConfig &config, Matrix &output,
-                       bool reference) {
-    config.validate();
-    if (input.cols() != config.dim || output.rows() != input.rows() ||
-        output.cols() != config.dim || input.rows() > config.max_seq)
-        throw std::invalid_argument("attention: shape exceeds model config");
-
-    const size_t sequence = input.rows();
-    const size_t kv_heads = config.effective_kv_heads();
+void dense_context(const Matrix &query, const Matrix &key, const Matrix &value,
+                   const ModelConfig &config, Matrix &context) {
+    const size_t sequence = query.rows();
     const size_t kv_dim = config.kv_dim();
-    const size_t query_heads_per_kv = config.heads / kv_heads;
-    Matrix query(sequence, config.dim);
-    Matrix key(sequence, kv_dim);
-    Matrix value(sequence, kv_dim);
-    project(input, weights.query, query, reference);
-    project(input, weights.key, key, reference);
-    project(input, weights.value, value, reference);
-
-    RotaryEmbedding rotary(config.head_dim);
-    for (size_t position = 0; position < sequence; position++) {
-        rotary.apply(query.data() + position * config.dim, config.heads, position);
-        rotary.apply(key.data() + position * kv_dim, kv_heads, position);
-    }
-
-    Matrix context(sequence, config.dim);
-    context.zero();
+    const size_t query_heads_per_kv = config.heads / config.effective_kv_heads();
     const float inverse_scale = 1.0f / std::sqrt(float(config.head_dim));
     for (size_t head = 0; head < config.heads; head++) {
         const size_t kv_head = head / query_heads_per_kv;
@@ -123,5 +101,93 @@ void attention_forward(const Matrix &input, const LayerWeights &weights,
             }
         }
     }
+}
+
+void streamed_context(const Matrix &query, const Matrix &key, const Matrix &value,
+                      const ModelConfig &config, Matrix &context) {
+    constexpr size_t tile_size = 64;
+    std::array<float, tile_size> scores;
+    std::vector<double> numerator(config.head_dim);
+    const size_t head_dim = config.head_dim;
+    const size_t kv_dim = config.kv_dim();
+    const size_t query_heads_per_kv = config.heads / config.effective_kv_heads();
+    const float inverse_scale = 1.0f / std::sqrt(float(head_dim));
+
+    for (size_t head = 0; head < config.heads; head++) {
+        const size_t query_head = head * head_dim;
+        const size_t kv_head = (head / query_heads_per_kv) * head_dim;
+        for (size_t row = 0; row < query.rows(); row++) {
+            const float *q = query.data() + row * config.dim + query_head;
+            std::fill(numerator.begin(), numerator.end(), 0.0);
+            float maximum = -std::numeric_limits<float>::infinity();
+            double denominator = 0.0;
+
+            for (size_t start = 0; start <= row; start += tile_size) {
+                const size_t count = std::min(tile_size, row + 1 - start);
+                float next_maximum = maximum;
+                for (size_t i = 0; i < count; i++) {
+                    const float *k = key.data() + (start + i) * kv_dim + kv_head;
+                    double dot = 0.0;
+                    for (size_t dimension = 0; dimension < head_dim; dimension++)
+                        dot += double(q[dimension]) * double(k[dimension]);
+                    scores[i] = float(dot) * inverse_scale;
+                    next_maximum = std::max(next_maximum, scores[i]);
+                }
+
+                // Rebase prior tiles to this tile's maximum before adding them.
+                if (denominator > 0.0 && next_maximum > maximum) {
+                    const double rebase = std::exp(double(maximum) - next_maximum);
+                    denominator *= rebase;
+                    for (double &total : numerator)
+                        total *= rebase;
+                }
+                maximum = next_maximum;
+                for (size_t i = 0; i < count; i++) {
+                    const double weight = std::exp(double(scores[i]) - maximum);
+                    denominator += weight;
+                    const float *v = value.data() + (start + i) * kv_dim + kv_head;
+                    for (size_t dimension = 0; dimension < head_dim; dimension++)
+                        numerator[dimension] += weight * double(v[dimension]);
+                }
+            }
+
+            float *out = context.data() + row * config.dim + query_head;
+            for (size_t dimension = 0; dimension < head_dim; dimension++)
+                out[dimension] = float(numerator[dimension] / denominator);
+        }
+    }
+}
+
+} // namespace
+
+void attention_forward(const Matrix &input, const LayerWeights &weights,
+                       const ModelConfig &config, Matrix &output,
+                       bool reference) {
+    config.validate();
+    if (input.cols() != config.dim || output.rows() != input.rows() ||
+        output.cols() != config.dim || input.rows() > config.max_seq)
+        throw std::invalid_argument("attention: shape exceeds model config");
+
+    const size_t sequence = input.rows();
+    const size_t kv_heads = config.effective_kv_heads();
+    const size_t kv_dim = config.kv_dim();
+    Matrix query(sequence, config.dim);
+    Matrix key(sequence, kv_dim);
+    Matrix value(sequence, kv_dim);
+    project(input, weights.query, query, reference);
+    project(input, weights.key, key, reference);
+    project(input, weights.value, value, reference);
+
+    RotaryEmbedding rotary(config.head_dim);
+    for (size_t position = 0; position < sequence; position++) {
+        rotary.apply(query.data() + position * config.dim, config.heads, position);
+        rotary.apply(key.data() + position * kv_dim, kv_heads, position);
+    }
+
+    Matrix context(sequence, config.dim);
+    if (reference)
+        dense_context(query, key, value, config, context);
+    else
+        streamed_context(query, key, value, config, context);
     project(context, weights.output, output, reference);
 }
