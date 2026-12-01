@@ -27,6 +27,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Avoid temporary string-pair allocation on every BPE merge lookup with
+  transparent string-view keys; preserve rank and left-to-right behavior.
+- Reserve decoded token output once and reject malformed vocabulary rows with
+  extra columns; expand byte-level and merged-token regression coverage.
 - Decode packed FP16 quantization scales exactly with local bit operations
   and power-of-two multiplication.
 
