@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Prediction differences · nutllm</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;padding:4vw;max-width:1130px;background:#f6f5ef;color:#1f302e;font:16px/1.5 system-ui,sans-serif}
+header,section,article,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;padding-bottom:20px;border-bottom:1px solid #bfc9c2}
+strong{font-size:22px;letter-spacing:-1px}
+strong:before{content:"";display:inline-block;width:16px;height:16px;background:#087561;border-radius:50% 50% 50% 0;margin-right:8px}
+button,label{cursor:pointer}
+button,.load{border:1px solid #becbc5;color:inherit;background:white;font:inherit;font-size:14px;border-radius:8px;padding:10px 15px}
+.load{position:relative;background:#125b50;color:white}
+.load input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+.load:focus-within,:focus-visible{outline:3px solid #9054d6;outline-offset:3px}
+h1{font:normal clamp(36px,5vw,62px)/1.05 Georgia,serif;letter-spacing:-.04em;margin:40px 0 16px}
+p{max-width:72ch;margin:12px 0 22px;color:#495f59}
+section{margin:28px 0;align-items:stretch}
+article{background:#fff;border:1px solid #dce2db;border-radius:12px;padding:18px;flex:1 1 210px;display:block}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.1em;margin:0}
+b{font-size:30px;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+small{display:block;color:#51665f}
+#map{display:flex;gap:4px;flex-wrap:wrap;margin:12px 0 24px}
+#map a{background:#d9e6e0;color:#265a4e;padding:9px 0;text-align:center;flex:1 0 24px;max-width:40px;font:13px monospace;text-decoration:none;border-radius:4px}
+#map a.changed{background:#a3381f;color:white;font-weight:bold;text-decoration:underline}
+#map a:hover{outline:2px solid}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+td,th{padding:12px 9px;border-bottom:1px solid #cbd5ce}
+th{color:#475c56;font-size:13px}
+th:first-child,td:first-child{text-align:left}
+tr:target{background:#ffebbf}
+td.diff,#error{color:#993019;font-weight:650}
+#status{font-weight:600}
+#filter{accent-color:#125b50;width:17px;height:17px;vertical-align:middle}
+footer{margin-top:30px;font-size:14px;color:#51665f}
+</style>
+<header><strong>nutllm</strong><div class="actions"><button id="demo">Reset demo</button>
+<label class="load">Open score files<input id="files" aria-label="Open score files" type="file" multiple accept=".json"></label></div></header>
+<main>
+<h1>Where predictions change</h1>
+<p id="source"></p>
+<div id="error" role="alert"></div>
+<section id="summary" aria-label="Model results"></section>
+<div id="status" role="status"></div>
+<small>Underlined positions have different top predictions. Select a position to inspect it.</small>
+<div id="map"></div>
+<label><input type="checkbox" id="filter"> Show differences only</label>
+<p>Each model column shows the predicted token ID and the loss for the expected token. A smaller loss means the model gave the expected token more probability.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Prediction table"><table><thead></thead><tbody></tbody></table></div>
+<footer>Open one to three JSON files from <code>--score-details</code>. Use the same prompt and tokenizer for all formats. Files stay in this tab. Token IDs may reveal private text.</footer>
+</main>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const formats = ["fp32","int8","int4"];
+// Stories260K, README scoring prompt. Rows hold target, then prediction/loss pairs.
+const sample = [
+[403, 403, 0.243743307, 403, 0.241200875, 403, 0.315109728],
+[407, 407, 0.017512699, 407, 0.016785329, 407, 0.034231613],
+[261, 261, 0.012110443, 261, 0.012289018, 261, 0.056137897],
+[378, 378, 0.000723856, 378, 0.000767051, 378, 0.000510545],
+[432, 432, 0.031702886, 432, 0.030854132, 432, 0.067883031],
+[317, 383, 10.169963113, 383, 10.154383627, 383, 9.674425092],
+[272, 269, 5.240253202, 269, 5.249315103, 431, 6.593146426],
+[277, 277, 0.09177497, 277, 0.088056459, 277, 0.064976608],
+[264, 264, 0.001117484, 264, 0.001111694, 264, 0.011468463],
+[261, 261, 0.022476763, 261, 0.021549951, 261, 0.021387133],
+[352, 370, 4.01930939, 370, 4.010589474, 370, 3.57199188],
+[266, 412, 1.295526916, 412, 1.315164018, 412, 1.202218267],
+[409, 268, 5.85270721, 268, 5.889203286, 268, 5.12186031],
+[275, 362, 1.542547699, 362, 1.432758039, 362, 2.983832478],
+[411, 411, 0.114906316, 411, 0.106185142, 411, 0.068593709],
+[426, 322, 1.713850496, 322, 1.742981493, 426, 1.292192803],
+[338, 338, 0.501905786, 338, 0.513365548, 359, 1.776509773],
+[352, 286, 6.31628517, 286, 6.271066858, 286, 6.491292236],
+[303, 303, 0.225889926, 303, 0.241036389, 303, 0.177312846],
+[267, 267, 1.19243131, 267, 1.179966044, 267, 0.942890094],
+[265, 265, 0.528180832, 265, 0.522455412, 265, 0.555588273],
+[298, 409, 3.284826999, 409, 3.250471103, 409, 3.247622838],
+[295, 420, 2.552937235, 420, 2.532286333, 420, 1.357559659],
+[418, 418, 0.094804982, 418, 0.094271323, 418, 0.036211479],
+[302, 302, 4.2812e-05, 302, 4.5423e-05, 302, 0.003570375],
+[269, 269, 0.567691559, 269, 0.558709688, 269, 0.81622828],
+[267, 394, 4.343605845, 394, 4.330003162, 394, 5.139625632],
+[341, 414, 1.857143463, 414, 1.900588923, 414, 1.608658526],
+[311, 311, 0.292546875, 311, 0.276953132, 311, 0.406662259],
+[268, 357, 5.243201704, 357, 5.34663521, 357, 4.366783766],
+[420, 420, 1.45150662, 420, 1.417873389, 315, 2.357405243],
+[309, 309, 0.113831061, 309, 0.110924961, 309, 0.281642763],
+[386, 386, 0.000502269, 386, 0.000492333, 386, 0.003085728],
+[426, 432, 3.42170769, 432, 3.497263854, 419, 4.115296227]
+];
+function element(parent, tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function show(runs, description) {
+  const count = runs[0].tokens.length;
+  const changed = i => runs.some(r => r.tokens[i].predicted !== runs[0].tokens[i].predicted);
+  $("#error").textContent = "";
+  $("#source").textContent = description;
+  $("#summary").replaceChildren();
+  const heading = element($("thead"), "tr", "");
+  $("thead").replaceChildren(heading);
+  for (const label of ["Position", "Expected"]) element(heading, "th", label);
+  for (const run of runs) {
+    const card = element($("#summary"), "article", "");
+    const correct = run.tokens.filter(t => t.expected === t.predicted).length;
+    const loss = run.tokens.reduce((sum,t) => sum + t.nll / count, 0);
+    element(card, "h2", run.format);
+    element(card, "b", correct + " / " + count);
+    element(card, "small", "Correct predictions · Perplexity " + Math.exp(loss).toFixed(3));
+    element(heading, "th", run.format.toUpperCase() + " · ID / loss");
+  }
+  $("#map").replaceChildren();
+  $("tbody").replaceChildren();
+  let differences = 0;
+  for (let i = 0; i < count; i++) {
+    const different = changed(i);
+    differences += Number(different);
+    const link = element($("#map"), "a", i+1);
+    link.href = "#pos-" + (i+1);
+    link.classList.toggle("changed", different);
+    const row = element($("tbody"), "tr", "");
+    row.id = link.hash.slice(1);
+    row.dataset.changed = String(different);
+    link.onclick = () => {
+      if (row.hidden) { $("#filter").checked = false; applyFilter(); }
+    };
+    element(row, "td", i+1);
+    element(row, "td", runs[0].tokens[i].expected);
+    for (const run of runs) {
+      const token = run.tokens[i];
+      const cell = element(row, "td", token.predicted + " / " + token.nll.toFixed(3));
+      if (token.predicted !== runs[0].tokens[i].predicted) cell.className = "diff";
+    }
+  }
+  $("#status").textContent = runs.length === 1 ? count + " predictions" :
+    "Models disagree at " + differences + " of " + count + " positions";
+  $("#filter").disabled = differences === 0;
+  $("#filter").checked = differences > 0;
+  applyFilter();
+}
+function applyFilter() {
+  for (const row of $("tbody").rows) row.hidden = $("#filter").checked && row.dataset.changed === "false";
+}
+function reset() {
+  show(formats.map((format, i) => ({format, tokens:sample.map(row => ({
+    expected:row[0], predicted:row[1+i*2], nll:row[2+i*2]
+  }))})), "Stories260K demo · “Once upon a time, Lily found a red kite. She ran to the garden and told her brother.”");
+}
+$("#filter").onchange = applyFilter;
+$("#demo").onclick = reset;
+$("#files").onchange = async event => {
+  const files = [...event.target.files];
+  event.target.value = "";
+  if (!files.length) return;
+  try {
+    if (files.length > 3 || files.some(file => file.size > 2000000))
+      throw Error("Choose up to three score files, each under 2 MB.");
+    const runs = await Promise.all(files.map(async file => JSON.parse(await file.text())));
+    const id = n => Number.isSafeInteger(n) && n >= 0;
+    for (const run of runs) {
+      if (!formats.includes(run.format) || !Array.isArray(run.tokens) || !run.tokens.length ||
+          run.scored_tokens !== run.tokens.length || run.tokens.some((t,i) =>
+          t.position !== i+1 || !id(t.predicted) || !id(t.expected) || !Number.isFinite(t.nll) || t.nll < 0))
+        throw Error("Use complete JSON output from --score-details.");
+      if (run.tokens.length !== runs[0].tokens.length ||
+          run.tokens.some((t,i) => t.expected !== runs[0].tokens[i].expected))
+        throw Error("The expected token sequences differ. Check the prompt and tokenizer.");
+    }
+    if (new Set(runs.map(r => r.format)).size !== runs.length) throw Error("Choose one file per weight format.");
+    runs.sort((a,b) => formats.indexOf(a.format) - formats.indexOf(b.format));
+    show(runs, "Local scores · " + runs.map(r => r.format).join(" / "));
+  } catch (error) {
+    $("#error").textContent = (error instanceof SyntaxError || error instanceof TypeError ?
+      "Could not read the score JSON." : error.message) + " Previous results remain visible.";
+  }
+};
+reset();
+</script>
+</html>

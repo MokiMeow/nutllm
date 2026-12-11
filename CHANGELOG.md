@@ -8,6 +8,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - Trace individual predictions and losses with `--score-details`.
+- Compare score files in a standalone browser viewer with a measured Stories260K example.
 
 - Size generation's KV cache from the longest prompt and requested completion,
   capped by the checkpoint context limit.

@@ -213,6 +213,11 @@ score uses the actual preceding tokens from the prompt for each prediction.
 Lower means the model assigned more probability to this text with this
 tokenizer. Use the same text and tokenizer to compare weight formats. Results
 for a single prompt describe that prompt.
+
+Open the [offline score viewer](docs/score-viewer.html) in a browser to explore
+the Stories260K results. Load your own `--score-details` JSON files to compare
+predictions across formats.
+
 [Scoring boundaries and options](docs/03-model-formats.md#score-a-prompt)
 
 ## Requirements
