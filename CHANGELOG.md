@@ -7,6 +7,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Trace individual predictions and losses with `--score-details`.
 
 - Size generation's KV cache from the longest prompt and requested completion,
   capped by the checkpoint context limit.

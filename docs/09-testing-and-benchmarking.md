@@ -171,3 +171,13 @@ The GGUF comes from the
 the comparison binary comes from the
 [official llama.cpp release](https://github.com/ggml-org/llama.cpp/releases).
 Model downloads remain deliberately outside CI.
+
+### Find the first missed prediction
+
+Use `--score-details` in place of `--score` to keep the summary and add
+`correct` and a `tokens` array. Each row gives the zero-based target position
+(position 0 supplies context), expected and greedy predicted vocabulary IDs,
+and negative log probability in nats. Ties favor the lowest ID. Compare the
+same prompt across fp32, int8 and int4 to locate where predictions diverge.
+The trace stores one row per prediction without retaining the logits matrix.
+Token IDs can reveal prompt content. Keep traces private.

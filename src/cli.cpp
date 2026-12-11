@@ -51,7 +51,7 @@ void usage(FILE *stream = stderr) {
         "--prompt TEXT [--prompt TEXT ...] [--max-tokens N] [--temperature T] "
         "[--top-k K] [--top-p P] [--seed N] [--threads N] "
         "[--quant fp32|int8|int4] [--stats]\n"
-        "Score one prompt with --score and omit generation options. "
+        "Score one prompt with --score or --score-details and omit generation options. "
         "Output is JSON.\n");
 }
 
@@ -79,11 +79,23 @@ template <typename Model, typename ModelTokenizer>
 void run_prompt(const Model &model, const ModelTokenizer &tokenizer,
                 const std::vector<std::string> &prompts,
                 const SamplingConfig &sampling, const std::string &format,
-                double load_seconds, bool show_stats, bool scoring) {
+                double load_seconds, bool show_stats, bool scoring, bool details) {
     if (scoring) {
-        const auto score = score_prompt(model, tokenizer.encode(prompts.front()), sampling.threads);
-        std::printf("{\"format\":\"%s\",\"scored_tokens\":%zu,\"mean_nll\":%.17g,\"perplexity\":%.17g}\n",
+        const auto score = score_prompt(model, tokenizer.encode(prompts.front()), sampling.threads, details);
+        std::printf("{\"format\":\"%s\",\"scored_tokens\":%zu,\"mean_nll\":%.17g,\"perplexity\":%.17g",
                     format.c_str(), score.scored_tokens, score.mean_nll, score.perplexity);
+        if (details) {
+            std::printf(",\"tokens\":[");
+            size_t correct = 0;
+            for (size_t i = 0; i < score.details.size(); ++i) {
+                const auto &token = score.details[i];
+                correct += token.expected == token.predicted;
+                std::printf("%s{\"position\":%zu,\"expected\":%zu,\"predicted\":%zu,\"nll\":%.17g}",
+                            i ? "," : "", i + 1, token.expected, token.predicted, token.nll);
+            }
+            std::printf("],\"correct\":%zu", correct);
+        }
+        std::puts("}");
         return;
     }
     std::vector<std::vector<int>> prompt_tokens;
@@ -118,6 +130,7 @@ int run_model_cli(int argc, char **argv) {
         std::vector<std::string> prompts;
         bool show_stats = false;
         bool scoring = false;
+        bool details = false;
         std::string generation_option;
         SamplingConfig sampling;
         for (int index = 1; index < argc; index++) {
@@ -137,6 +150,8 @@ int run_model_cli(int argc, char **argv) {
                 quant_format = take_value(argc, argv, index);
             else if (option == "--stats")
                 show_stats = true;
+            else if (option == "--score-details")
+                scoring = details = true;
             else if (option == "--score")
                 scoring = true;
             else if (option == "--prompt")
@@ -200,7 +215,7 @@ int run_model_cli(int argc, char **argv) {
                 Llama2Tokenizer tokenizer = Llama2Tokenizer::load(
                     tokenizer_path, model.config.vocab_size);
                 run_prompt(model, tokenizer, prompts, sampling,
-                           quant_format, load_seconds, show_stats, scoring);
+                           quant_format, load_seconds, show_stats, scoring, details);
             } else {
                 const QuantType type = quant_format == "int8" ?
                                            QuantType::int8 :
@@ -213,7 +228,7 @@ int run_model_cli(int argc, char **argv) {
                 Llama2Tokenizer tokenizer = Llama2Tokenizer::load(
                     tokenizer_path, model.config.vocab_size);
                 run_prompt(model, tokenizer, prompts, sampling,
-                           quant_format, load_seconds, show_stats, scoring);
+                           quant_format, load_seconds, show_stats, scoring, details);
             }
         } else {
             const auto load_start = std::chrono::steady_clock::now();
@@ -226,7 +241,7 @@ int run_model_cli(int argc, char **argv) {
                 throw std::runtime_error(
                     "tokenizer vocabulary does not match model");
             run_prompt(model, tokenizer, prompts, sampling,
-                       quant_format, load_seconds, show_stats, scoring);
+                       quant_format, load_seconds, show_stats, scoring, details);
         }
         return 0;
     } catch (const std::exception &error) {

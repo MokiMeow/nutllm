@@ -43,4 +43,9 @@ if "$binary" 1 --score >"$output" 2>&1; then
 fi
 grep -Fq 'usage:' "$output"
 "$binary" --help | grep -Fq -- '--score'
+tiny --score-details --prompt HiH >"$output"
+grep -Fq '"position":1,"expected":1,"predicted":1,"nll":' "$output"
+grep -Fq '"position":2,"expected":0,"predicted":2,"nll":19.999' "$output"
+grep -Fq '],"correct":1}' "$output"
+reject "cannot be combined" --score-details --prompt Hi --stats
 echo 'score CLI checks passed'

@@ -9,10 +9,12 @@
 
 namespace {
 
-double target_loss(const float *logits, size_t columns, size_t target) {
+double target_loss(const float *logits, size_t columns, size_t target, size_t *prediction = nullptr) {
     if (target >= columns)
         throw std::out_of_range("perplexity: target out of range");
     const float *peak = std::max_element(logits, logits + columns);
+    if (prediction)
+        *prediction = size_t(peak - logits);
     const double maximum = *peak;
     double tail = 0.0;
     for (size_t column = 0; column < columns; ++column) {
@@ -26,7 +28,7 @@ double target_loss(const float *logits, size_t columns, size_t target) {
 
 template <typename Model, typename Decode>
 PromptScore score(const Model &model, const std::vector<int> &tokens,
-                  size_t threads, Decode decode) {
+                  size_t threads, Decode decode, bool details) {
     if (tokens.size() < 2)
         throw std::invalid_argument("score: prompt needs at least two tokens after tokenization");
     if (tokens.size() > model.config.max_seq)
@@ -40,30 +42,41 @@ PromptScore score(const Model &model, const std::vector<int> &tokens,
     const size_t count = tokens.size() - 1;
     KVCache cache(model.config, count);
     std::vector<float> normalized(model.config.dim), logits(model.config.vocab_size);
+    PromptScore result{};
+    if (details)
+        result.details.reserve(count);
     double nll = 0.0;
     for (size_t position = 0; position < count; ++position) {
         const auto hidden = decode(model, tokens[position], cache, threads);
         rmsnorm(hidden.data(), model.final_norm.data(), normalized.data(), model.config.dim, 1e-5f);
         matvec_threaded(model.output_weights(), normalized.data(), logits.data(), threads);
-        nll += target_loss(logits.data(), logits.size(), size_t(tokens[position + 1]));
+        const size_t target = size_t(tokens[position + 1]);
+        size_t predicted;
+        const double loss = target_loss(logits.data(), logits.size(), target, &predicted);
+        if (details)
+            result.details.push_back({target, predicted, loss});
+        nll += loss;
     }
     const double mean = nll / double(count);
     const double ppl = std::exp(mean);
     if (!std::isfinite(ppl))
         throw std::overflow_error("score: perplexity exceeds numeric range");
-    return {count, mean, ppl};
+    result.scored_tokens = count;
+    result.mean_nll = mean;
+    result.perplexity = ppl;
+    return result;
 }
 
 } // namespace
 
 PromptScore score_prompt(const ModelWeights &model, const std::vector<int> &tokens,
-                         size_t threads) {
-    return score(model, tokens, threads, decode_token);
+                         size_t threads, bool details) {
+    return score(model, tokens, threads, decode_token, details);
 }
 
 PromptScore score_prompt(const QuantizedModelWeights &model,
-                         const std::vector<int> &tokens, size_t threads) {
-    return score(model, tokens, threads, decode_quantized_token);
+                         const std::vector<int> &tokens, size_t threads, bool details) {
+    return score(model, tokens, threads, decode_quantized_token, details);
 }
 
 double perplexity(const Matrix &logits, const std::vector<size_t> &targets) {
