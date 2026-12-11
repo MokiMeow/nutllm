@@ -162,6 +162,10 @@ using the same KV cache. Both print `Hi!`. The FP32 fixture computes 2 prompt
 tokens versus 3 for separate runs. The llama2.c INT4 fixture computes 4
 versus 7 for the same inputs. In both runs, the KV cache uses 1,024 bytes.
 These counts come from the checked-in tiny fixtures.
+
+You can mix several sets of related prompts in any order. For example,
+if two stories each have four possible endings, nutllm reads each shared
+opening once and prints all eight continuations in the order you requested.
 [Cache behavior and stats](docs/07-kv-cache.md#reuse-across-prompts).
 
 ## Compare FP32 prefill threads

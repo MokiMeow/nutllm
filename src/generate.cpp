@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -265,20 +266,20 @@ size_t planned_cache_capacity(const ModelConfig &config, size_t prompt_length,
 
 template <typename Model>
 GenerationResult generate_branch(const Model &model, const std::vector<int> &prompt,
-                                 const std::vector<float> &prefix_hidden,
+                                 std::vector<float> &prompt_hidden,
                                  size_t prefix_length, KVCache &cache,
                                  const SamplingConfig &sampling) {
     const auto prefill_start = Clock::now();
-    std::vector<float> last;
     if (prefix_length == 0) {
-        last = prefill_last(model, prompt, cache, sampling.threads);
+        prompt_hidden = prefill_last(model, prompt, cache, sampling.threads);
     } else {
         // Earlier positions stay intact. Reset the visible length so the
         // previous branch's suffix is never attended to by this branch.
         cache.set_length(prefix_length);
-        last = prefix_hidden;
+        // A complete match is a duplicate. Keep its final prompt state
+        // separate from generated tokens so we can reuse it directly.
         for (size_t i = prefix_length; i < prompt.size(); i++)
-            last = decode_next(model, prompt[i], cache, sampling.threads);
+            prompt_hidden = decode_next(model, prompt[i], cache, sampling.threads);
     }
     GenerationResult result;
     result.stats.prefill_tokens = prompt.size() - prefix_length;
@@ -289,10 +290,12 @@ GenerationResult generate_branch(const Model &model, const std::vector<int> &pro
     std::vector<float> normalized(model.config.dim);
     std::vector<float> logits(model.config.vocab_size);
     std::mt19937 rng(sampling.seed);
+    std::vector<float> decoded;
     const auto decode_start = Clock::now();
     while (result.tokens.size() < sampling.max_tokens &&
            cache.length() < cache.capacity()) {
-        rmsnorm(last.data(), model.final_norm.data(), normalized.data(),
+        const auto &hidden = result.tokens.empty() ? prompt_hidden : decoded;
+        rmsnorm(hidden.data(), model.final_norm.data(), normalized.data(),
                 model.config.dim, 1e-5f);
         matvec_threaded(model.output_weights(), normalized.data(),
                         logits.data(), sampling.threads);
@@ -300,7 +303,7 @@ GenerationResult generate_branch(const Model &model, const std::vector<int> &pro
         if (token == model.config.eos_token)
             break;
         result.tokens.push_back(int(token));
-        last = decode_next(model, int(token), cache, sampling.threads);
+        decoded = decode_next(model, int(token), cache, sampling.threads);
     }
     result.stats.generated_tokens = result.tokens.size();
     result.stats.decode_seconds = seconds_since(decode_start);
@@ -315,7 +318,8 @@ std::vector<int> generate_single(const Model &model, const std::vector<int> &pro
     validate_sampling(sampling);
     KVCache cache(model.config,
                   planned_cache_capacity(model.config, prompt.size(), sampling.max_tokens));
-    auto result = generate_branch(model, prompt, {}, 0, cache, sampling);
+    std::vector<float> prompt_hidden;
+    auto result = generate_branch(model, prompt, prompt_hidden, 0, cache, sampling);
     if (stats != nullptr)
         *stats = result.stats;
     return std::move(result.tokens);
@@ -335,33 +339,29 @@ std::vector<GenerationResult> generate_batch(
         longest_prompt = std::max(longest_prompt, prompt.size());
     }
 
-    const auto &first = prompts.front();
-    size_t prefix_length = prompts.size() > 1 ? first.size() : 0;
-    for (size_t i = 1; i < prompts.size() && prefix_length > 0; i++) {
-        const auto &prompt = prompts[i];
-        prefix_length = size_t(std::mismatch(
-            first.begin(), first.begin() + prefix_length,
-            prompt.begin(), prompt.end()).first - first.begin());
-    }
+    // Lexicographic order puts every shared token prefix in one contiguous
+    // range. The preceding prompt therefore has the longest reusable prefix
+    // of any prompt already processed, even across nested groups.
+    std::vector<size_t> order(prompts.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return prompts[a] < prompts[b];
+    });
     KVCache cache(model.config,
                   planned_cache_capacity(model.config, longest_prompt, sampling.max_tokens));
-    std::vector<float> prefix_hidden;
-    double shared_seconds = 0.0;
-    if (prefix_length > 0) {
-        const std::vector<int> prefix(first.begin(), first.begin() + prefix_length);
-        const auto start = Clock::now();
-        prefix_hidden = prefill_last(model, prefix, cache, sampling.threads);
-        shared_seconds = seconds_since(start);
+    std::vector<float> prompt_hidden;
+    std::vector<GenerationResult> results(prompts.size());
+    for (size_t i = 0; i < order.size(); i++) {
+        const auto &prompt = prompts[order[i]];
+        size_t shared = 0;
+        if (i > 0) {
+            const auto &previous = prompts[order[i - 1]];
+            shared = size_t(std::mismatch(prompt.begin(), prompt.end(),
+                                          previous.begin(), previous.end()).first - prompt.begin());
+        }
+        results[order[i]] = generate_branch(model, prompt, prompt_hidden,
+                                             shared, cache, sampling);
     }
-    std::vector<GenerationResult> results;
-    results.reserve(prompts.size());
-    for (const auto &prompt : prompts)
-        results.push_back(generate_branch(model, prompt, prefix_hidden,
-                                          prefix_length, cache, sampling));
-    // Attribute actual prefix work once so the per-request counters add up.
-    results.front().stats.prefill_tokens += prefix_length;
-    results.front().stats.prefill_seconds += shared_seconds;
-    results.front().stats.reused_prefix_tokens = 0;
     return results;
 }
 

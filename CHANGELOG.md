@@ -7,6 +7,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Reuse nested and repeated prompt prefixes across interleaved groups with one KV cache.
 - Trace individual predictions and losses with `--score-details`.
 - Compare score files in a standalone browser viewer with a measured Stories260K example.
 

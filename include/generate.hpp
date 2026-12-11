@@ -31,7 +31,7 @@ struct GenerationResult {
     GenerationStats stats;
 };
 
-// Evaluate the common token prefix once and return independent continuations
+// Reuse shared token prefixes across groups and return independent continuations
 // in input order. Each prompt starts from the same configured seed.
 std::vector<GenerationResult> generate_prompts(
     const ModelWeights &model, const std::vector<std::vector<int>> &prompts,
