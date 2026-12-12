@@ -36,7 +36,9 @@ The CLI loads either the checked-in tiny fixtures or a llama2.c-style
 checkpoint, tokenizes the prompt, and drives a decoder stack built from
 RMSNorm, grouped-query attention, RoPE, SwiGLU, and residual connections.
 Prefill and incremental decode share quantized linear kernels while the KV
-cache stores prior keys and values. Permanent scalar references validate every
+cache stores prior keys and values. FP32, INT8 and INT4 use the same
+[contiguous attention loop](docs/07-kv-cache.md#cached-attention-during-scoring).
+Permanent scalar references validate every
 optimized tensor, cache, threading, and quantization path before timing begins.
 
 ## Milestone 0 result: the compute core
@@ -162,6 +164,10 @@ using the same KV cache. Both print `Hi!`. The FP32 fixture computes 2 prompt
 tokens versus 3 for separate runs. The llama2.c INT4 fixture computes 4
 versus 7 for the same inputs. In both runs, the KV cache uses 1,024 bytes.
 These counts come from the checked-in tiny fixtures.
+
+You can mix several sets of related prompts in any order. For example,
+if two stories each have four possible endings, nutllm reads each shared
+opening once and prints all eight continuations in the order you requested.
 [Cache behavior and stats](docs/07-kv-cache.md#reuse-across-prompts).
 
 ## Compare FP32 prefill threads
@@ -213,6 +219,11 @@ score uses the actual preceding tokens from the prompt for each prediction.
 Lower means the model assigned more probability to this text with this
 tokenizer. Use the same text and tokenizer to compare weight formats. Results
 for a single prompt describe that prompt.
+
+Open the [offline score viewer](docs/score-viewer.html) in a browser to explore
+the Stories260K results. Load your own `--score-details` JSON files to compare
+predictions across formats.
+
 [Scoring boundaries and options](docs/03-model-formats.md#score-a-prompt)
 
 ## Requirements

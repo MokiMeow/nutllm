@@ -59,18 +59,33 @@ bool check_shared_prefix(const Model &model, const std::vector<int> &prefix,
     const auto results = generate_prompts(model, prompts, sampling);
     if (results.size() != prompts.size())
         return false;
-    size_t saved = 0;
+    const size_t expected[] = {prefix.size(), 0, prefix.size(), left.size()};
     for (size_t i = 0; i < prompts.size(); i++) {
         const auto &result = results[i];
-        const size_t reused = i == 0 ? 0 : prefix.size();
+        const size_t reused = expected[i];
         if (result.tokens != generate_tokens_cached(model, prompts[i], sampling)
                 || result.stats.reused_prefix_tokens != reused
                 || result.stats.kv_cache_bytes != cache_bytes
                 || result.stats.prefill_tokens + reused != prompts[i].size())
             return false;
-        saved += reused;
     }
-    return saved == 3 * prefix.size();
+
+    // Two unrelated groups, a strict prefix, nested forks and a duplicate
+    // arrive out of order. Each distinct nonempty token prefix costs one step.
+    const std::vector<std::vector<int>> mixed{
+        {1, 2, 3}, {0, 1}, {1, 2}, {0, 1, 2}, {1, 2, 3}, {1, 3}, {0, 1, 0}};
+    const size_t reuse[] = {2, 0, 0, 2, 3, 1, 2};
+    const auto grouped = generate_prompts(model, mixed, sampling);
+    if (grouped.size() != mixed.size())
+        return false;
+    for (size_t i = 0; i < mixed.size(); i++) {
+        const auto &result = grouped[i];
+        if (result.tokens != generate_tokens_cached(model, mixed[i], sampling) ||
+            result.stats.reused_prefix_tokens != reuse[i] ||
+            result.stats.prefill_tokens + reuse[i] != mixed[i].size())
+            return false;
+    }
+    return true;
 }
 
 bool check_batch_boundaries(const ModelWeights &model, const SamplingConfig &sampling) {

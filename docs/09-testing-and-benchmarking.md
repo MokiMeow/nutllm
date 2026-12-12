@@ -171,3 +171,28 @@ The GGUF comes from the
 the comparison binary comes from the
 [official llama.cpp release](https://github.com/ggml-org/llama.cpp/releases).
 Model downloads remain deliberately outside CI.
+
+### Find the first missed prediction
+
+Use `--score-details` in place of `--score` to keep the summary and add
+`correct` and a `tokens` array. Each row gives the zero-based target position
+(position 0 supplies context), expected and greedy predicted vocabulary IDs,
+and negative log probability in nats. Ties favor the lowest ID. Compare the
+same prompt across fp32, int8 and int4 to locate where predictions diverge.
+The trace stores one row per prediction without retaining the logits matrix.
+Token IDs can reveal prompt content. Keep traces private.
+
+### Compare weight formats offline
+
+Save [the score viewer](score-viewer.html) as HTML and open it in a browser.
+The included example uses the pinned Stories260K checkpoint, tokenizer and
+prompt from [Score a prompt](../README.md#score-a-prompt). For each format,
+replace `--score` with `--score-details` and redirect stdout to a separate
+JSON file. Select all three files together with **Open score files**.
+The viewer compares greedy IDs, highlights differences from the first
+format and checks target IDs for alignment. It cannot verify the identity
+of the tokenizer or the first context token. Use identical inputs.
+
+On the example prompt, fp32 and int8 agreed at all 34 positions. Int4
+chose a different token at positions 7, 16, 17, 31 and 34. This is a
+single prompt comparison. The embedded losses are rounded to nine decimals.

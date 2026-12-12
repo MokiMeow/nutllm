@@ -129,6 +129,7 @@ void run_benchmark(size_t n) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && (std::string(argv[1]) == "--model" ||
+                     std::string(argv[1]) == "--score-details" ||
                      std::string(argv[1]) == "--score" ||
                      std::string(argv[1]) == "--help"))
         return run_model_cli(argc, argv);

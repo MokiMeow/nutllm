@@ -7,6 +7,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Reuse nested and repeated prompt prefixes across interleaved groups with one KV cache.
+- Trace individual predictions and losses with `--score-details`.
+- Compare score files in a standalone browser viewer with a measured Stories260K example.
 
 - Size generation's KV cache from the longest prompt and requested completion,
   capped by the checkpoint context limit.
@@ -26,6 +29,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   thread-local A/B scratch panels and AVX2/FMA plus scalar tail handling.
 
 ### Changed
+
+- Stream cached value rows once per query head in a shared FP32, INT8 and
+  INT4 decoder. Compare per-token output with `verify-batch.py --scores`.
 
 - Avoid temporary string-pair allocation on every BPE merge lookup with
   transparent string-view keys; preserve rank and left-to-right behavior.

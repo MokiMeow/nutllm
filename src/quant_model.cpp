@@ -4,8 +4,6 @@
  * Every large transformer projection is consumed directly from INT8/INT4
  * storage by the quantized matvec kernel. */
 
-#include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -48,44 +46,7 @@ void attention_step(const float *normalized,
     cache.rotate_heads(key.data(), config.effective_kv_heads(), position);
     cache.store(layer, position, key.data(), value.data());
 
-    const float scale = 1.0f / std::sqrt(float(config.head_dim));
-    std::vector<float> scores(position + 1);
-    const size_t query_heads_per_kv =
-        config.heads / config.effective_kv_heads();
-    for (size_t head = 0; head < config.heads; head++) {
-        const size_t kv_head = head / query_heads_per_kv;
-        const size_t query_offset = head * config.head_dim;
-        float maximum = -std::numeric_limits<float>::infinity();
-        for (size_t cached_position = 0; cached_position <= position;
-             cached_position++) {
-            const float *cached_key =
-                cache.key(layer, kv_head, cached_position);
-            double dot = 0.0;
-            for (size_t dimension = 0; dimension < config.head_dim;
-                 dimension++)
-                dot += double(query[query_offset + dimension]) *
-                       double(cached_key[dimension]);
-            scores[cached_position] = scaled_attention_score(dot, scale);
-            maximum = std::max(maximum, scores[cached_position]);
-        }
-        double total = 0.0;
-        for (float &score : scores) {
-            score = std::exp(score - maximum);
-            total += score;
-        }
-        for (size_t dimension = 0; dimension < config.head_dim;
-             dimension++) {
-            double sum = 0.0;
-            for (size_t cached_position = 0; cached_position <= position;
-                 cached_position++) {
-                const float *cached_value =
-                    cache.value(layer, kv_head, cached_position);
-                sum += double(scores[cached_position] / float(total)) *
-                       double(cached_value[dimension]);
-            }
-            context[query_offset + dimension] = float(sum);
-        }
-    }
+    cache.attend(layer, query.data(), context.data());
     matvec_quantized_threaded(weights.output, context.data(), output.data(),
                               thread_count);
 }
