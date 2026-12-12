@@ -30,6 +30,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Stream cached value rows once per query head in a shared FP32, INT8 and
+  INT4 decoder. Compare per-token output with `verify-batch.py --scores`.
+
 - Avoid temporary string-pair allocation on every BPE merge lookup with
   transparent string-view keys; preserve rank and left-to-right behavior.
 - Reserve decoded token output once and reject malformed vocabulary rows with

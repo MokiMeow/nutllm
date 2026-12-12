@@ -54,44 +54,7 @@ void attention_step(const float *normalized, const LayerWeights &weights,
     cache.rotate_heads(key.data(), config.effective_kv_heads(), position);
     cache.store(layer, position, key.data(), value.data());
 
-    const float scale = 1.0f / std::sqrt(float(config.head_dim));
-    std::vector<float> scores(position + 1);
-    const size_t query_heads_per_kv =
-        config.heads / config.effective_kv_heads();
-    for (size_t head = 0; head < config.heads; head++) {
-        const size_t kv_head = head / query_heads_per_kv;
-        const size_t head_offset = head * config.head_dim;
-        float maximum = -std::numeric_limits<float>::infinity();
-        for (size_t cached_position = 0; cached_position <= position;
-             cached_position++) {
-            const float *cached_key =
-                cache.key(layer, kv_head, cached_position);
-            double dot = 0.0;
-            for (size_t dimension = 0; dimension < config.head_dim;
-                 dimension++)
-                dot += double(query[head_offset + dimension]) *
-                       double(cached_key[dimension]);
-            scores[cached_position] = scaled_attention_score(dot, scale);
-            maximum = std::max(maximum, scores[cached_position]);
-        }
-        double total = 0.0;
-        for (float &score : scores) {
-            score = std::exp(score - maximum);
-            total += score;
-        }
-        for (size_t dimension = 0; dimension < config.head_dim;
-             dimension++) {
-            double sum = 0.0;
-            for (size_t cached_position = 0; cached_position <= position;
-                 cached_position++) {
-                const float *cached_value =
-                    cache.value(layer, kv_head, cached_position);
-                sum += double(scores[cached_position] / float(total)) *
-                       double(cached_value[dimension]);
-            }
-            context[head_offset + dimension] = float(sum);
-        }
-    }
+    cache.attend(layer, query.data(), context.data());
     project_row(context.data(), weights.output, output, thread_count);
 }
 
@@ -180,6 +143,51 @@ void KVCache::store(size_t layer, size_t position, const float *key_data,
         std::memcpy(values_.data() + destination,
                     value_data + head * config_.head_dim,
                     config_.head_dim * sizeof(float));
+    }
+}
+
+void KVCache::attend(size_t layer, const float *query, float *context) const {
+    if (!query || !context)
+        throw std::invalid_argument("kv cache: null attention buffer");
+    if (length_ >= capacity_)
+        throw std::length_error("kv cache: no pending slot");
+
+    const size_t width = config_.head_dim;
+    const size_t group = config_.heads / config_.effective_kv_heads();
+    const float scale = 1.0f / std::sqrt(float(width));
+    std::vector<float> scores(length_ + 1);
+    std::vector<double> sums(width);
+    for (size_t head = 0; head < config_.heads; ++head) {
+        // offset checks the layer and KV head. Each history is contiguous
+        // through the pending slot, even after a prefix rewind.
+        const size_t base = offset(layer, head / group, 0);
+        const float *keys = keys_.data() + base;
+        const float *values = values_.data() + base;
+        const float *q = query + head * width;
+        float maximum = -std::numeric_limits<float>::infinity();
+        for (size_t t = 0; t < scores.size(); ++t) {
+            double dot = 0.0;
+            for (size_t d = 0; d < width; ++d)
+                dot += double(q[d]) * double(keys[t * width + d]);
+            scores[t] = scaled_attention_score(dot, scale);
+            maximum = std::max(maximum, scores[t]);
+        }
+        double total = 0.0;
+        for (float &score : scores) {
+            score = std::exp(score - maximum);
+            total += score;
+        }
+        // Divide once per position and stream the whole value row. Each
+        // lane keeps the original time order and double accumulation.
+        std::fill(sums.begin(), sums.end(), 0.0);
+        for (size_t t = 0; t < scores.size(); ++t) {
+            const double weight = scores[t] / float(total);
+            const float *row = values + t * width;
+            for (size_t d = 0; d < width; ++d)
+                sums[d] += weight * double(row[d]);
+        }
+        for (size_t d = 0; d < width; ++d)
+            context[head * width + d] = float(sums[d]);
     }
 }
 

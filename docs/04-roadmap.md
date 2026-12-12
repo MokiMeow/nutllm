@@ -11,7 +11,7 @@ reproducible tokens/sec.
 | 1 | **Tensor ops** ✅ | softmax, RMSNorm, SwiGLU, RoPE, residual, matvec | numerical stability, fused ops, reference testing |
 | 2 | **Transformer** ✅ | attention block, byte-level BPE tokenizer, forward pass | Q/K/V, causal masking, multi-head layout |
 | 3 | **Real weights** ✅ | safetensors + llama2.c loaders, real tokenizer, coherent TinyLlama output | file formats, mmap/pread, tensor layouts |
-| 4 | **KV cache** ✅ | incremental decoding | prefill vs decode; why generation is bandwidth-bound |
+| 4 | **KV cache** ✅ | incremental decoding and shared cached attention | prefill vs decode; why generation is bandwidth-bound |
 | 5 | **Quantisation** ✅ | INT8/INT4 kernels and coherent 1.1B generation | accuracy/size trade-offs, dequant inside the kernel |
 | 6 | **Polish** ✅ | persistent threading, CI, presentation, llama.cpp comparison, v1.0.0 | honest benchmarking, presentation |
 

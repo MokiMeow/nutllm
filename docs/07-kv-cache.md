@@ -174,3 +174,52 @@ respectively, each reserving 147,200 KV bytes. For Stories15M, the counts
 were 420 and 112 of 427 with 953,856 KV bytes in both builds. Output matched
 independent calls in all six comparisons. These timings apply to this
 workload. Unrelated prompts offer little reuse and still incur sorting cost.
+
+## Cached attention during scoring
+
+Each decoder writes a key and value at the current length. Before committing
+that token, `KVCache::attend` reads through the new slot, ignoring any later
+slots left by a longer prompt. A group of query heads can share one KV head.
+Each query still computes its own weights.
+
+The previous loops revisited every cached position for each output dimension.
+The shared loop normalizes a position's weight once, then multiplies it by the
+whole contiguous value row. Each lane accumulates in time order in double
+precision. The extra temporary storage is one double per lane in a single
+head. The cache allocation is unchanged.
+
+### Reproduce the comparison
+
+Build commit `a742171` with the same compiler and flags, save its executable
+as `/tmp/before`, then run the following from the new checkout with local
+llama2.c checkpoints. The script checks file hashes and compares the entire
+score JSON before timing and on every run. The ordinary correctness gate
+also checks against an independent FP64 calculation within 1e-5, including
+one, two and four KV heads and rewinds across stale slots.
+
+```sh
+make clean && make all && make test
+python3 scripts/verify-batch.py build/nutllm stories260K.bin tok512.bin \
+  --scores --baseline /tmp/before --runs 12
+python3 scripts/verify-batch.py build/nutllm stories15M.bin tokenizer.bin \
+  --checkpoint 15M --scores --baseline /tmp/before --runs 4
+```
+
+Median elapsed milliseconds, including process startup, loading, tokenizing,
+scoring and JSON output, on an AMD EPYC 9V45 VM, GCC 14.2, `-O3 -march=native`,
+one thread. The script alternates executable order after one untimed run each.
+The two stories repeated twice produce 384 scored positions on Stories260K
+and 202 on Stories15M. All six comparisons produced identical JSON.
+
+| Checkpoint | Runs per build | Format | Before (ms) | After (ms) |
+|---|---:|---|---:|---:|
+| Stories260K | 12 | FP32 | 60.66 | 50.54 |
+| Stories260K | 12 | INT8 | 121.69 | 63.45 |
+| Stories260K | 12 | INT4 | 128.31 | 69.70 |
+| Stories15M | 4 | FP32 | 1027.07 | 1011.41 |
+| Stories15M | 4 | INT8 | 1040.57 | 960.38 |
+| Stories15M | 4 | INT4 | 1099.31 | 1002.86 |
+
+The larger model showed smaller changes. Four runs on a shared VM give
+limited precision, particularly for the small FP32 difference. These timings
+cover this scoring workload only.

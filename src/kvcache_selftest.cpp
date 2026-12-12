@@ -100,6 +100,63 @@ bool prefill_slots_match(const ModelWeights &model,
     return true;
 }
 
+// Independent scalar oracle. Read each lane separately through the checked
+// accessors, including when several queries share the same KV head.
+bool cached_attention_matches() {
+    std::mt19937 rng(37);
+    for (size_t kv_heads : {1u, 2u, 4u}) {
+        const ModelConfig config{2, 4, 40, 10, 64, 32, 256, 31, kv_heads};
+        KVCache cache(config, 131);
+        Matrix keys(cache.capacity(), config.kv_dim());
+        Matrix values(cache.capacity(), config.kv_dim());
+        Matrix query(1, config.dim);
+        fill_random(keys, rng, 4.0f);
+        fill_random(values, rng, 1.0f);
+        fill_random(query, rng, 4.0f);
+        for (size_t t = 0; t < cache.capacity(); ++t)
+            cache.store(1, t, keys.data() + t * config.kv_dim(),
+                        values.data() + t * config.kv_dim());
+        std::vector<float> output(config.dim);
+        // Exercise a full history then rewind over populated, now stale slots.
+        for (size_t t : {130u, 64u, 63u, 1u, 0u}) {
+            cache.set_length(t);
+            cache.attend(1, query.data(), output.data());
+            if (cache.length() != t)
+                return false;
+            for (size_t h = 0; h < config.heads; ++h) {
+                const size_t kv = h * kv_heads / config.heads;
+                const size_t base = h * config.head_dim;
+                std::vector<double> weights(t + 1);
+                for (size_t i = 0; i <= t; ++i) {
+                    const float *key = cache.key(1, kv, i);
+                    for (size_t d = 0; d < config.head_dim; ++d)
+                        weights[i] += double(query.data()[base + d]) * key[d];
+                    weights[i] /= std::sqrt(double(config.head_dim));
+                }
+                const double peak = *std::max_element(weights.begin(), weights.end());
+                double total = 0.0;
+                for (double &weight : weights) {
+                    weight = std::exp(weight - peak);
+                    total += weight;
+                }
+                for (size_t d = 0; d < config.head_dim; ++d) {
+                    double expected = 0.0;
+                    for (size_t i = 0; i <= t; ++i)
+                        expected += weights[i] * cache.value(1, kv, i)[d];
+                    if (!(std::fabs(expected / total - output[base + d]) < 1e-5))
+                        return false;
+                }
+            }
+        }
+        cache.set_length(cache.capacity());
+        try {
+            cache.attend(1, query.data(), output.data());
+            return false;
+        } catch (const std::length_error &) {}
+    }
+    return true;
+}
+
 } // namespace
 
 bool run_kvcache_selftests() {
@@ -192,7 +249,10 @@ bool run_kvcache_selftests() {
         std::printf("  %s failed prefill keeps cache empty\n",
                     failed_prefill_hidden ? "ok" : "FAIL");
         std::printf("  %s bounded cache capacity and decode\n", bounds_ok ? "ok" : "FAIL");
-        return numerical_ok && token_ids_ok && layout_ok && slots_ok &&
+        const bool attention_ok = cached_attention_matches();
+        std::printf("  %s cached attention vs FP64 across head sharing and rewinds\n",
+                    attention_ok ? "ok" : "FAIL");
+        return attention_ok && numerical_ok && token_ids_ok && layout_ok && slots_ok &&
                failed_prefill_hidden && bounds_ok;
     } catch (const std::exception &error) {
         std::printf("  FAIL kv cache selftest: %s\n", error.what());

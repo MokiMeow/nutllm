@@ -21,6 +21,9 @@ public:
     const float *value(size_t layer, size_t head, size_t position) const;
     void store(size_t layer, size_t position, const float *key,
                const float *value);
+    // After store(layer, length(), ...), attend through the pending slot.
+    // query and context each span config.dim floats. Does not commit length.
+    void attend(size_t layer, const float *query, float *context) const;
     void set_length(size_t length);
     void rotate_heads(float *heads, size_t count, size_t position) {
         rotary_.apply(heads, count, position);

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check grouped prompt reuse against independent greedy completions on Stories260K or Stories15M."""
+"""Verify grouped completions or per-token scores on Stories260K or Stories15M."""
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import statistics
@@ -63,16 +64,46 @@ def verify(args, quant):
         print(f"{quant} {binary} computed={sum(computed)}/{sum(lengths)} "
               f"kv_bytes={cache.pop()} output_sha256={hashlib.sha256(output).hexdigest()}")
 
+    def execute(binary):
+        output, _, elapsed = run(binary, options, PROMPTS)
+        return output, elapsed
+
+    measure(args, quant, binaries, reference, execute)
+
+
+def measure(args, quant, binaries, reference, execute):
     timings = {binary: [] for binary in binaries}
     for i in range(args.runs):
         for binary in (binaries if i % 2 == 0 else reversed(binaries)):
-            output, _, elapsed = run(binary, options, PROMPTS)
+            output, elapsed = execute(binary)
             if output != reference:
                 raise SystemExit("Output changed during timing")
             timings[binary].append(elapsed * 1000)
     for binary, samples in timings.items():
         if samples:
             print(f"{quant} {binary} runs={args.runs} median_ms={statistics.median(samples):.2f}")
+
+
+def verify_scores(args, quant):
+    """Exercise the cached decoder at every position, without sampling."""
+    options = ["--model", args.model, "--tokenizer", args.tokenizer, "--quant", quant,
+               "--threads", "1", "--score-details", "--prompt", " ".join([KITE, BOAT] * 2)]
+    binaries = [args.baseline, args.binary]
+    reference = subprocess.check_output([args.baseline, *options])
+    result = json.loads(reference)
+    count = 384 if args.checkpoint == "260K" else 202
+    if result["scored_tokens"] != count or len(result["tokens"]) != count:
+        raise SystemExit("Unexpected score length")
+    if subprocess.check_output([args.binary, *options]) != reference:
+        raise SystemExit(f"{quant} token scores differ from baseline")
+    print(f"{quant} scores={count} output_sha256={hashlib.sha256(reference).hexdigest()}")
+
+    def execute(binary):
+        start = time.perf_counter()
+        output = subprocess.check_output([binary, *options])
+        return output, time.perf_counter() - start
+
+    measure(args, quant, binaries, reference, execute)
 
 
 def main():
@@ -82,8 +113,12 @@ def main():
     parser.add_argument("tokenizer")
     parser.add_argument("--checkpoint", choices=["260K", "15M"], default="260K")
     parser.add_argument("--baseline", help="Older executable to compare on the same prompts")
+    parser.add_argument("--scores", action="store_true",
+                        help="Compare long prompt score JSON with a same-toolchain baseline")
     parser.add_argument("--runs", type=int, default=0, help="Timed runs after verification")
     args = parser.parse_args()
+    if args.scores and not args.baseline:
+        parser.error("--scores needs --baseline")
     if args.runs < 0 or args.binary == args.baseline:
         parser.error("Use a nonnegative run count and distinct executable paths")
     if args.checkpoint == "260K":
@@ -93,7 +128,10 @@ def main():
         check_file(args.model, "cd590644d963867a2b6e5a1107f51fad663c41d79c149fbecbbb1f95fa81f49a")
         check_file(args.tokenizer, "50a52ef822ee9e83de5ce9d0be0a025a773d019437f58b5ff9dcafb063ece361")
     for quant in ("fp32", "int8", "int4"):
-        verify(args, quant)
+        if args.scores:
+            verify_scores(args, quant)
+        else:
+            verify(args, quant)
 
 
 if __name__ == "__main__":

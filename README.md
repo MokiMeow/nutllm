@@ -36,7 +36,9 @@ The CLI loads either the checked-in tiny fixtures or a llama2.c-style
 checkpoint, tokenizes the prompt, and drives a decoder stack built from
 RMSNorm, grouped-query attention, RoPE, SwiGLU, and residual connections.
 Prefill and incremental decode share quantized linear kernels while the KV
-cache stores prior keys and values. Permanent scalar references validate every
+cache stores prior keys and values. FP32, INT8 and INT4 use the same
+[contiguous attention loop](docs/07-kv-cache.md#cached-attention-during-scoring).
+Permanent scalar references validate every
 optimized tensor, cache, threading, and quantization path before timing begins.
 
 ## Milestone 0 result: the compute core
